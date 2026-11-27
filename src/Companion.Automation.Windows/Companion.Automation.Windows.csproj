@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>Companion.Automation.Windows</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Companion.Core\Companion.Core.csproj" />
+    <ProjectReference Include="..\Companion.Application\Companion.Application.csproj" />
+    <ProjectReference Include="..\Companion.Infrastructure\Companion.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>

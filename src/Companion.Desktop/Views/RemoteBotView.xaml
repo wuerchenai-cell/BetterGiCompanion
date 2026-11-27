@@ -1,0 +1,164 @@
+<UserControl x:Class="Companion.Desktop.Views.RemoteBotView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </UserControl.Resources>
+
+    <ScrollViewer Style="{StaticResource AnimatedPageContainer}">
+        <StackPanel>
+            <TextBlock Text="手机 QQ 遥控" Style="{StaticResource StudioPageTitleText}" />
+            <TextBlock Text="出门在外也能用手机 QQ 查进度、看画面截图、换号或指挥刷材料" Style="{StaticResource StudioPageSubtitleText}" Margin="0,3,0,14" />
+
+            <Border Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}"
+                    Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"
+                    CornerRadius="9" Padding="13,9" Margin="0,0,0,12">
+                <TextBlock Text="{Binding FeedbackMessage}" Foreground="#E0F2FE" FontSize="12" TextWrapping="Wrap" />
+            </Border>
+
+            <!-- 1. 一键开关与连接状态 -->
+            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="13,7" Command="{Binding ToggleBotConnectionCommand}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Power20" FontSize="13.5" Margin="0,0,5,0" />
+                                <TextBlock Text="{Binding BotToggleButtonText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="11,7" Command="{Binding SyncMenusCommand}" ToolTip="把快捷按钮同步到 QQ 聊天框底部">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="ArrowSync20" FontSize="13.5" Margin="0,0,5,0" />
+                                <TextBlock Text="同步快捷菜单" FontSize="12" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ui:Button>
+                    </StackPanel>
+                    <StackPanel>
+                        <TextBlock Text="手机 QQ 连接状态（自动读取 BetterGI 里已填好的机器人信息）" Style="{StaticResource StudioSectionTitleText}" Margin="0,0,0,4" />
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="{Binding BotStatusSummary}" Foreground="#34D399" FontSize="13" FontWeight="SemiBold" Margin="0,0,14,0" />
+                            <TextBlock Text="{Binding HandledCommandCount, StringFormat=累计处理 {0} 条指令}" Foreground="#EBC56E" FontSize="11.5" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 2. 萌新常用手机口令速查（直接说大白话就行！） -->
+            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="在手机 QQ 里可以直接发这些大白话（点一下可预览效果）" Style="{StaticResource StudioSectionTitleText}" />
+                    <WrapPanel Margin="0,0,0,6">
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="状态">
+                            <TextBlock Text="「状态」查进度与收获" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="截屏">
+                            <TextBlock Text="「截屏」看电脑游戏画面" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="刷 慕风蘑菇">
+                            <TextBlock Text="「刷 慕风蘑菇」远程开刷" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="换号">
+                            <TextBlock Text="「换号」切另一个号挂机" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="我要上线">
+                            <TextBlock Text="「我要上线」先关电脑原神" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,8,8" Command="{Binding TryQuickExampleCommand}" CommandParameter="刷完关机">
+                            <TextBlock Text="「刷完关机」跑完自动关机" FontSize="11.5" />
+                        </ui:Button>
+                    </WrapPanel>
+                    <TextBlock Text="贴心功能：每次在手机 QQ 发完任何指令后，助手都会自动附带汇报当前已经刷了多少材料与具体清单。如果还没配过机器人，打开 BetterGI → 通知设置 → 填入 QQ 机器人 AppID 和 Secret 即可。"
+                               Foreground="#64748B" FontSize="11" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+            <!-- 3. 常用推送提醒（简单两个选项） -->
+            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <TextBlock Text="主动消息提醒" Style="{StaticResource StudioSectionTitleText}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="游戏卡住或刷完时，自动发 QQ 提醒我"
+                                      IsChecked="{Binding ProactiveAlertEnabled}" Margin="0,0,18,0" />
+                        <TextBlock Text="每隔多少分钟汇报一次进度（填 0 关闭）：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="11.5" />
+                        <ui:TextBox Width="68" Text="{Binding AutoReportIntervalMinutes, UpdateSourceTrigger=PropertyChanged}" Margin="8,0,0,0" />
+                    </StackPanel>
+                    <ui:Button Appearance="Primary" Padding="14,6" HorizontalAlignment="Left" Command="{Binding SaveRemoteAndAiSettingsCommand}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="Save20" FontSize="13.5" Margin="0,0,5,0" />
+                            <TextBlock Text="保存提醒设置" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ui:Button>
+                </StackPanel>
+            </Border>
+
+            <!-- 4. 进阶功能默认折叠：AI 大模型 + 指令模拟器 + 历史日志（萌新不用填！） -->
+            <Border Style="{StaticResource StudioCardBorder}" Padding="10,8">
+                <Expander IsExpanded="False" Background="Transparent" BorderThickness="0">
+                <Expander.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="Beaker20" FontSize="14" Foreground="#38BDF8" Margin="0,0,7,0" />
+                        <TextBlock Text="进阶功能：接 AI 大模型、口令测试器与指令记录（萌新不用管）" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Expander.Header>
+
+                <StackPanel Margin="4,10,4,4">
+                    <TextBlock Text="本地口令测试器" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Grid.Column="0" Text="{Binding SandboxInput, UpdateSourceTrigger=PropertyChanged}"
+                                    PlaceholderText="输入任意一句话测试助手怎么理解，如：切号 朋友 刷 慕风蘑菇 30分钟" />
+                        <ui:Button Grid.Column="2" Appearance="Secondary" Padding="11,6" Command="{Binding SimulateSandboxParseCommand}">
+                            <TextBlock Text="仅测试解析" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Grid.Column="4" Appearance="Primary" Padding="11,6" Command="{Binding ExecuteSandboxCommandCommand}">
+                            <TextBlock Text="直接执行" FontSize="11.5" FontWeight="SemiBold" />
+                        </ui:Button>
+                    </Grid>
+                    <Border Background="#101520" BorderBrush="#28354B" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,14">
+                        <TextBlock Text="{Binding SandboxParseResult}" Foreground="#CBD5E1" FontFamily="Consolas" FontSize="11" TextWrapping="Wrap" />
+                    </Border>
+
+                    <TextBlock Text="可选：接入 AI 大模型（用来听懂特别随意的聊天口语）" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,8" />
+                    <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启用 AI 大模型兜底理解"
+                                  IsChecked="{Binding AiBrainEnabled}" HorizontalAlignment="Left" Margin="0,0,0,8" />
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox Grid.Column="0" ItemsSource="{Binding ProviderPresets}" SelectedItem="{Binding AiProviderPreset}" />
+                        <ui:TextBox Grid.Column="2" PlaceholderText="API 地址" Text="{Binding AiApiBaseUrl, UpdateSourceTrigger=PropertyChanged}" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="1.2*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:TextBox Grid.Column="0" PlaceholderText="模型名称" Text="{Binding AiModelName, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Column="2" PlaceholderText="API Key（本地 Ollama 可留空）" Text="{Binding AiApiKey, UpdateSourceTrigger=PropertyChanged}" />
+                    </Grid>
+
+                    <ui:Button Appearance="Primary" Padding="13,6" HorizontalAlignment="Left" Margin="0,0,0,14" Command="{Binding SaveRemoteAndAiSettingsCommand}">
+                        <TextBlock Text="保存 AI 配置" FontSize="12" FontWeight="SemiBold" />
+                    </ui:Button>
+
+                    <TextBlock Text="最近收到的手机指令记录" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                    <ListBox Height="150" ItemsSource="{Binding RecentBotLogs}"
+                             Background="#101520" BorderBrush="#28354B" BorderThickness="1" Foreground="#CBD5E1" FontSize="11" />
+                </StackPanel>
+            </Expander>
+            </Border>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

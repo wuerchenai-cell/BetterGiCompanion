@@ -1,0 +1,749 @@
+<Window x:Class="Companion.Desktop.Windows.MiniHudWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:local="clr-namespace:Companion.Desktop"
+        Title="原神挂机小助手"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="False"
+        ShowActivated="False"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        FontFamily="MiSans, Microsoft YaHei UI, Segoe UI">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <local:IconFileToImageConverter x:Key="IconConverter" />
+
+        <!-- 统一微缩放玻璃按钮（显式锁定 ContentPresenter 字号，杜绝 WPF-UI 14px 隐式劫持！） -->
+        <Style x:Key="HudPillBtn" TargetType="Button">
+            <Setter Property="Foreground" Value="#E2E8F0" />
+            <Setter Property="Background" Value="#2433475E" />
+            <Setter Property="BorderBrush" Value="#2AFFFFFF" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="8,4" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="{x:Type TextBlock}">
+                                        <Setter Property="FontSize" Value="{Binding FontSize, RelativeSource={RelativeSource TemplatedParent}}" />
+                                        <Setter Property="FontWeight" Value="{Binding FontWeight, RelativeSource={RelativeSource TemplatedParent}}" />
+                                        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}" />
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4C3B4D69" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#52FFFFFF" />
+                                <Setter Property="Foreground" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter Property="RenderTransform">
+                                    <Setter.Value>
+                                        <ScaleTransform ScaleX="0.96" ScaleY="0.96" />
+                                    </Setter.Value>
+                                </Setter>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="HudGhostBtn" TargetType="Button" BasedOn="{StaticResource HudPillBtn}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Padding" Value="6,3.5" />
+        </Style>
+
+        <Style x:Key="HudTabBtn" TargetType="Button" BasedOn="{StaticResource HudPillBtn}">
+            <Setter Property="Padding" Value="9,3.5" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="Foreground" Value="#94A3B8" />
+        </Style>
+
+        <!-- 呼吸脉动状态点 -->
+        <Style x:Key="PulseHaloEllipse" TargetType="Ellipse">
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                    <BeginStoryboard>
+                        <Storyboard RepeatBehavior="Forever">
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)"
+                                             From="1" To="2.2" Duration="0:0:1.8">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)"
+                                             From="1" To="2.2" Duration="0:0:1.8">
+                                <DoubleAnimation.EasingFunction>
+                                    <CubicEase EasingMode="EaseOut" />
+                                </DoubleAnimation.EasingFunction>
+                            </DoubleAnimation>
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity"
+                                             From="0.72" To="0" Duration="0:0:1.8" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </EventTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid HorizontalAlignment="Left" Margin="6">
+        <!-- ==================== 态 1：切屏 / 最小化时的极简角落悬浮球 ==================== -->
+        <Border x:Name="MiniOrbBorder"
+                Visibility="{Binding IsMiniOrbMode, Converter={StaticResource BoolToVis}}"
+                CornerRadius="17"
+                BorderThickness="1"
+                Padding="11,6"
+                Cursor="SizeAll"
+                ToolTip="拖动可停放至屏幕任意角落；双击回到游戏画面，点右侧图标打开主控台"
+                MouseLeftButtonDown="DragZone_MouseLeftButtonDown"
+                MouseMove="DragZone_MouseMove"
+                MouseLeftButtonUp="DragZone_MouseLeftButtonUp">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#EA171F2E" Offset="0" />
+                    <GradientStop Color="#EA0E131D" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <Border.BorderBrush>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#88EBC56E" Offset="0" />
+                    <GradientStop Color="#3538BDF8" Offset="1" />
+                </LinearGradientBrush>
+            </Border.BorderBrush>
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.6" Color="#000000" />
+            </Border.Effect>
+            <Border.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="回到游戏画面" Command="{Binding ClickMiniOrbCommand}" />
+                    <MenuItem Header="暂停 / 继续挂机" Command="{Binding CapsulePrimaryActionCommand}" />
+                    <MenuItem Header="打开主控台" Command="{Binding OpenStudioCommand}" />
+                </ContextMenu>
+            </Border.ContextMenu>
+
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Grid Width="11" Height="11" Margin="0,0,7,0" VerticalAlignment="Center">
+                    <Ellipse Width="7" Height="7" Fill="{Binding PhaseAccentBrush}" Style="{StaticResource PulseHaloEllipse}" />
+                    <Ellipse Width="7" Height="7" Fill="{Binding PhaseAccentBrush}" />
+                </Grid>
+                <TextBlock Text="{Binding OrbCompactText}"
+                           Foreground="#F8FAFC" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                <Button Style="{StaticResource HudGhostBtn}" Margin="6,0,0,0" Padding="3,1"
+                        Command="{Binding OpenStudioCommand}" ToolTip="打开主控台">
+                    <ui:SymbolIcon Symbol="Board20" FontSize="13" Foreground="#EBC56E" />
+                </Button>
+            </StackPanel>
+        </Border>
+
+        <!-- ==================== 态 2：游戏内极简伴随小窗 ==================== -->
+        <Grid x:Name="GameOverlayContainer">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Visibility" Value="Visible" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsMiniOrbMode}" Value="True">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- 态 2B：极简清爽展开面板（只把最常用的摆在眼前，低频设置收进「更多设置 ▾」！） -->
+            <Border x:Name="ExpandedPanelBorder"
+                    Grid.Row="0"
+                    Width="396"
+                    HorizontalAlignment="Left"
+                    Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVis}}"
+                    Margin="0,0,0,6"
+                    CornerRadius="12"
+                    BorderThickness="1"
+                    Padding="13,11"
+                    MouseLeftButtonDown="DragZone_MouseLeftButtonDown"
+                    MouseMove="DragZone_MouseMove"
+                    MouseLeftButtonUp="DragZone_MouseLeftButtonUp">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.2,1">
+                        <GradientStop Color="#F2151C2B" Offset="0" />
+                        <GradientStop Color="#F20D121C" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.BorderBrush>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#44FFFFFF" Offset="0" />
+                        <GradientStop Color="#1F94A3B8" Offset="0.5" />
+                        <GradientStop Color="#14FFFFFF" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.BorderBrush>
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="ExpandPanelTranslate" Y="0" />
+                </Border.RenderTransform>
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.65" Color="#000000" />
+                </Border.Effect>
+
+                <StackPanel>
+                    <!-- 1. 干净顶栏：标题 + 打开主控台 + 收起 -->
+                    <DockPanel Margin="0,0,0,9">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource HudPillBtn}" Height="26" Padding="10,0" Margin="0,0,5,0"
+                                    Background="{StaticResource GoldSoftGlassBrush}"
+                                    BorderBrush="#80EBC56E" Foreground="#FCE7A2"
+                                    Command="{Binding OpenStudioCommand}" ToolTip="打开主控台（选材料、管理账号、设置）">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="Board20" FontSize="12.5" Foreground="#EBC56E" Margin="0,0,4,0" />
+                                    <TextBlock Text="打开主控台" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Style="{StaticResource HudPillBtn}" Height="26" Width="26" Padding="0"
+                                    Background="#182233" BorderBrush="#26354C"
+                                    Command="{Binding ToggleExpandCommand}" ToolTip="收起成底部小条">
+                                <ui:SymbolIcon Symbol="ChevronDown20" FontSize="13.5" Foreground="#94A3B8" />
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Grid Width="11" Height="11" Margin="0,0,7,0">
+                                <Ellipse Width="7" Height="7" Fill="{Binding PhaseAccentBrush}" Style="{StaticResource PulseHaloEllipse}" />
+                                <Ellipse Width="7" Height="7" Fill="{Binding PhaseAccentBrush}" />
+                            </Grid>
+                            <TextBlock Text="原神挂机小助手" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Border Visibility="{Binding IsChildSession, Converter={StaticResource BoolToVis}}"
+                                    Background="#2238BDF8" BorderBrush="#4D38BDF8" BorderThickness="1"
+                                    CornerRadius="5" Padding="5,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="分身" Foreground="#7DD3FC" FontSize="10" FontWeight="SemiBold" />
+                            </Border>
+                            <Border Visibility="{Binding HasQueueBadge, Converter={StaticResource BoolToVis}}"
+                                    Background="#26EBC56E" BorderBrush="#5CEBC56E" BorderThickness="1"
+                                    CornerRadius="5" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="{Binding QueueBadgeText}" Foreground="#FDE68A" FontSize="10" FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- 2. 一行核心高频操作：当前账号 + 换号 | 暂停/继续 + 停止 -->
+                    <Border Background="#182030" BorderBrush="#27344A" BorderThickness="1" CornerRadius="9" Padding="10,7" Margin="0,0,0,8">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Style="{StaticResource HudPillBtn}" Height="26" Padding="9,0" Margin="0,0,5,0"
+                                        Background="#2438BDF8" BorderBrush="#6038BDF8" Foreground="#E0F2FE"
+                                        Command="{Binding CapsulePrimaryActionCommand}" ToolTip="暂停或继续当前挂机（快捷键 F9）">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon FontSize="12" Margin="0,0,4,0">
+                                            <ui:SymbolIcon.Style>
+                                                <Style TargetType="ui:SymbolIcon">
+                                                    <Setter Property="Symbol" Value="Pause20" />
+                                                    <Setter Property="Foreground" Value="#7DD3FC" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsPausedState}" Value="True">
+                                                            <Setter Property="Symbol" Value="Play20" />
+                                                            <Setter Property="Foreground" Value="#34D399" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </ui:SymbolIcon.Style>
+                                        </ui:SymbolIcon>
+                                        <TextBlock Text="{Binding PauseButtonText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="26" Padding="9,0"
+                                        Background="#30FB7185" BorderBrush="#68FB7185" Foreground="#FECDD3"
+                                        Command="{Binding StopTaskCommand}" ToolTip="安全停止当前挂机任务（快捷键 F10）">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Stop20" FontSize="12" Foreground="#FB7185" Margin="0,0,4,0" />
+                                        <TextBlock Text="停止" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Person20" FontSize="13.5" Foreground="#60A5FA" Margin="0,0,5,0" />
+                                <TextBlock Text="{Binding AccountBadgeText}" Foreground="#F1F5F9" FontSize="11.5" FontWeight="SemiBold"
+                                           MaxWidth="128" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                <Button Style="{StaticResource HudPillBtn}" Height="22" Padding="7,0"
+                                        Background="#2034D399" BorderBrush="#5534D399" Foreground="#A7F3D0"
+                                        Command="{Binding QuickSwitchAccountCommand}" ToolTip="自动切换到另一个已记住的账号">
+                                    <TextBlock Text="换号" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </Button>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 未完整刷完提示条 -->
+                    <Border Visibility="{Binding HasIncompleteWarning, Converter={StaticResource BoolToVis}}"
+                            Background="#2CFBBF24" BorderBrush="#77FBBF24" BorderThickness="1"
+                            CornerRadius="8" Padding="9,6" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <ui:SymbolIcon Symbol="Warning20" FontSize="13" Foreground="#FBBF24" Margin="0,0,6,0" />
+                            <TextBlock Text="{Binding IncompleteWarningText}" Foreground="#FEF08A" FontSize="11" TextWrapping="Wrap" MaxWidth="335" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 操作结果轻提示 -->
+                    <Border Visibility="{Binding HasToast, Converter={StaticResource BoolToVis}}"
+                            Background="#2438BDF8" BorderBrush="#6638BDF8" BorderThickness="1"
+                            CornerRadius="8" Padding="9,6" Margin="0,0,0,8">
+                        <TextBlock Text="{Binding ToastMessage}" Foreground="#E0F2FE" FontSize="11" TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- 3. 当前进度与打怪方案卡 -->
+                    <Border Background="#182030" BorderBrush="#28354B" BorderThickness="1"
+                            CornerRadius="10" Padding="11,9" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,6">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding ProgressBadgeText}"
+                                           Foreground="#7DD3FC" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding GroupTitle}" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" Margin="0,0,8,0" VerticalAlignment="Center" />
+                            </DockPanel>
+
+                            <Grid Height="5.5" Margin="0,0,0,6" ClipToBounds="True">
+                                <Border Background="#253146" CornerRadius="3" />
+                                <ProgressBar Height="5.5" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}"
+                                             Foreground="{Binding PhaseAccentBrush}" Background="Transparent" BorderThickness="0" />
+                                <Rectangle Width="80" Height="5.5" HorizontalAlignment="Left" IsHitTestVisible="False"
+                                           Visibility="{Binding IsActivelyWorking, Converter={StaticResource BoolToVis}}">
+                                    <Rectangle.Fill>
+                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                            <GradientStop Color="#00FFFFFF" Offset="0" />
+                                            <GradientStop Color="#66FFFFFF" Offset="0.5" />
+                                            <GradientStop Color="#00FFFFFF" Offset="1" />
+                                        </LinearGradientBrush>
+                                    </Rectangle.Fill>
+                                    <Rectangle.RenderTransform>
+                                        <TranslateTransform X="-90" />
+                                    </Rectangle.RenderTransform>
+                                    <Rectangle.Triggers>
+                                        <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                                            <BeginStoryboard>
+                                                <Storyboard RepeatBehavior="Forever">
+                                                    <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+                                                                     From="-90" To="420" Duration="0:0:2.2" />
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </EventTrigger>
+                                    </Rectangle.Triggers>
+                                </Rectangle>
+                            </Grid>
+
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding EtaText}" Foreground="#93C5FD" FontSize="10.5" Margin="6,0,0,0" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding CurrentTaskText}" Foreground="#CBD5E1" FontSize="11.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </DockPanel>
+
+                            <DockPanel Margin="0,4,0,0">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding RateAndElapsedText}" Foreground="#94A3B8" FontSize="10.5" FontFamily="Consolas" />
+                                <TextBlock Text="{Binding DetailStatsText}" Foreground="#94A3B8" FontSize="10.5" />
+                            </DockPanel>
+
+                            <Border Background="#1FFFFFFF" Height="1" Margin="0,7,0,6" />
+                            <DockPanel>
+                                <ui:SymbolIcon Symbol="ShieldCheckmark20" FontSize="12.5" Foreground="#EBC56E" Margin="0,0,5,0" />
+                                <TextBlock Text="打怪脚本：" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding CombatStrategyText}" Foreground="#FDE68A" FontSize="11"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 4. 捡到的材料卡（玩家最常看的核心区域！） -->
+                    <Border Background="#151C29" BorderBrush="#263348" BorderThickness="1"
+                            CornerRadius="10" Padding="10,9" Margin="0,0,0,8">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding LootSummaryText}"
+                                           Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="10,0,0,0" />
+                                <Border Background="#0E131E" BorderBrush="#1F2B3E" BorderThickness="1"
+                                        CornerRadius="7" Padding="2" HorizontalAlignment="Left">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Button Content="本次捡到" Command="{Binding SwitchLootTabCommand}" CommandParameter="0">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource HudTabBtn}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsSessionTabActive}" Value="True">
+                                                            <Setter Property="Background" Value="#30EBC56E" />
+                                                            <Setter Property="BorderBrush" Value="#70EBC56E" />
+                                                            <Setter Property="Foreground" Value="#FEF08A" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                        <Button Content="{Binding TodayTabLabel}" Command="{Binding SwitchLootTabCommand}" CommandParameter="1" Margin="2,0">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource HudTabBtn}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsTodayTabActive}" Value="True">
+                                                            <Setter Property="Background" Value="#30EBC56E" />
+                                                            <Setter Property="BorderBrush" Value="#70EBC56E" />
+                                                            <Setter Property="Foreground" Value="#FEF08A" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                        <Button Content="{Binding IssueTabLabel}" Command="{Binding SwitchLootTabCommand}" CommandParameter="2">
+                                            <Button.Style>
+                                                <Style TargetType="Button" BasedOn="{StaticResource HudTabBtn}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsIssueTabActive}" Value="True">
+                                                            <Setter Property="Background" Value="#3CFB7185" />
+                                                            <Setter Property="BorderBrush" Value="#80FB7185" />
+                                                            <Setter Property="Foreground" Value="#FECDD3" />
+                                                            <Setter Property="FontWeight" Value="SemiBold" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Button.Style>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </DockPanel>
+
+                            <TextBlock Visibility="{Binding IsLootListEmpty, Converter={StaticResource BoolToVis}}"
+                                       Text="{Binding EmptyListHint}" Foreground="#64748B" FontSize="11"
+                                       HorizontalAlignment="Center" Margin="0,12,0,12" />
+
+                            <ScrollViewer MaxHeight="142" VerticalScrollBarVisibility="Auto">
+                                <ScrollViewer.Style>
+                                    <Style TargetType="ScrollViewer">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsIssueTabActive}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsLootListEmpty}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ScrollViewer.Style>
+                                <ItemsControl ItemsSource="{Binding ActiveLootItems}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Cursor="Hand" Focusable="False" Margin="0,0,6,6"
+                                                    Command="{Binding DataContext.ToggleTrackLootItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    ToolTip="点一下可设为重点追踪目标">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border x:Name="Card" Background="#202A3C" BorderBrush="#33435E" BorderThickness="1"
+                                                                CornerRadius="8" Padding="7,4.5">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <Border Visibility="{Binding HasIcon, Converter={StaticResource BoolToVis}}"
+                                                                        Background="#141A26" CornerRadius="5" Padding="1.5" Margin="0,0,6,0">
+                                                                    <Image Width="19" Height="19"
+                                                                           Source="{Binding IconFilePath, Converter={StaticResource IconConverter}}"
+                                                                           RenderOptions.BitmapScalingMode="HighQuality" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding Name}" Foreground="#F1F5F9" FontSize="11.5" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding Count, StringFormat= ×{0}}" Foreground="#34D399" FontSize="11.5" FontWeight="Bold" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="Card" Property="Background" Value="#2B384F" />
+                                                                <Setter TargetName="Card" Property="BorderBrush" Value="#88EBC56E" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+
+                            <ScrollViewer MaxHeight="142" VerticalScrollBarVisibility="Auto">
+                                <ScrollViewer.Style>
+                                    <Style TargetType="ScrollViewer">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding IsIssueTabActive}" Value="True" />
+                                                    <Condition Binding="{Binding IsLootListEmpty}" Value="False" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ScrollViewer.Style>
+                                <ItemsControl ItemsSource="{Binding ActiveRouteIssues}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="#2A191E" BorderBrush="#55FB7185" BorderThickness="1"
+                                                    CornerRadius="6" Padding="8,5" Margin="0,0,0,4">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Foreground="#FDA4AF" FontSize="10.5" Margin="6,0,0,0">
+                                                        <Run Text="{Binding Reason, Mode=OneWay}" />
+                                                        <Run Text=" ×" />
+                                                        <Run Text="{Binding Count, Mode=OneWay}" />
+                                                    </TextBlock>
+                                                    <TextBlock Text="{Binding ScriptName}" Foreground="#F1F5F9" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                                </DockPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+
+                            <TextBlock Visibility="{Binding HasSeriesSummary, Converter={StaticResource BoolToVis}}"
+                                       Text="{Binding SeriesSummaryText}" Foreground="#7DD3FC" FontSize="10.5" Margin="0,5,0,1" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding ExtraStatsLine}" Foreground="#64748B" FontSize="10.5" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 5. 极简底部主栏：仅 3 个最常用按钮 + 「更多 ▾」折叠抽屉 + 隐藏 -->
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource HudPillBtn}" Height="27" Padding="8,0" Margin="0,0,5,0"
+                                    Background="#182030" BorderBrush="#263348"
+                                    Command="{Binding ToggleMoreToolsCommand}" ToolTip="展开或收起更多小窗设置与快捷功能">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="更多" FontSize="11.5" Foreground="#CBD5E1" VerticalAlignment="Center" Margin="0,0,3,0" />
+                                    <ui:SymbolIcon FontSize="11.5" Foreground="#94A3B8">
+                                        <ui:SymbolIcon.Style>
+                                            <Style TargetType="ui:SymbolIcon">
+                                                <Setter Property="Symbol" Value="ChevronDown20" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsMoreToolsExpanded}" Value="True">
+                                                        <Setter Property="Symbol" Value="ChevronUp20" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ui:SymbolIcon.Style>
+                                    </ui:SymbolIcon>
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HudPillBtn}" Height="27" Width="28" Padding="0"
+                                    Background="#182030" BorderBrush="#263348"
+                                    Click="HideToTrayBtn_Click" ToolTip="隐藏小窗到右下角托盘（按 Alt+~ 随时呼出）">
+                                <ui:SymbolIcon Symbol="EyeOff20" FontSize="12.5" Foreground="#94A3B8" />
+                            </Button>
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Style="{StaticResource HudPillBtn}" Height="27" Padding="9,0" Margin="0,0,5,0"
+                                    Background="#308B5CF6" BorderBrush="#68A78BFA" Foreground="#E9D5FF"
+                                    Command="{Binding OpenScheduleTabCommand}" ToolTip="挑想刷的材料、魔矿或日常">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="Sparkle20" FontSize="12" Foreground="#C4B5FD" Margin="0,0,4,0" />
+                                    <TextBlock Text="挑材料刷" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Height="27" Padding="8,0" Margin="0,0,5,0"
+                                    Command="{Binding CycleTimerPauseCommand}" ToolTip="定时自动暂停（点一下切换：15分 / 30分 / 60分 / 关）">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource HudPillBtn}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsTimerPauseActive}" Value="True">
+                                                <Setter Property="Background" Value="#3438BDF8" />
+                                                <Setter Property="BorderBrush" Value="#8838BDF8" />
+                                                <Setter Property="Foreground" Value="#E0F2FE" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="Timer20" FontSize="12" Foreground="#38BDF8" Margin="0,0,4,0" />
+                                    <TextBlock Text="{Binding TimerPauseBtnText}" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+
+                            <Button Height="27" Padding="8,0"
+                                    Command="{Binding CyclePostPowerActionCommand}" ToolTip="全部刷完后自动休眠或关机（点一下切换）">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource HudPillBtn}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsPostPowerActive}" Value="True">
+                                                <Setter Property="Background" Value="#38A78BFA" />
+                                                <Setter Property="BorderBrush" Value="#88A78BFA" />
+                                                <Setter Property="Foreground" Value="#EDE9FE" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="WeatherMoon20" FontSize="12" Foreground="#A78BFA" Margin="0,0,4,0" />
+                                    <TextBlock Text="{Binding PostPowerBtnText}" FontSize="11.5" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- 6. 可折叠「更多设置与进阶工具」抽屉（默认收起，界面干净清爽！） -->
+                    <Border Visibility="{Binding IsMoreToolsExpanded, Converter={StaticResource BoolToVis}}"
+                            Background="#121824" BorderBrush="#232F44" BorderThickness="1"
+                            CornerRadius="9" Padding="9,8" Margin="0,8,0,0">
+                        <StackPanel>
+                            <UniformGrid Columns="4" Margin="0,0,0,7">
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="跟着游戏走" IsChecked="{Binding AttachToTarget}" Margin="0,0,4,0" />
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="只贴游戏窗" IsChecked="{Binding OnlyLockGameWindow}" Margin="2,0,2,0" />
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="关BGI自动退" IsChecked="{Binding AutoExitWithBgi}" Margin="2,0,2,0" />
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="切屏变小球" IsChecked="{Binding PinWhenMinimized}" Margin="4,0,0,0" />
+                            </UniformGrid>
+
+                            <WrapPanel>
+                                <Button Height="25" Padding="8,0" Margin="0,0,5,5" Command="{Binding ToggleArmPauseCommand}" ToolTip="当前这条路线跑完就自动暂停">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource HudPillBtn}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsArmPauseActive}" Value="True">
+                                                    <Setter Property="Background" Value="#38FBBF24" />
+                                                    <Setter Property="BorderBrush" Value="#88FBBF24" />
+                                                    <Setter Property="Foreground" Value="#FEF08A" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <TextBlock Text="{Binding ArmPauseBtnText}" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="25" Padding="8,0" Margin="0,0,5,5"
+                                        Command="{Binding ToggleQqRemoteCommand}" ToolTip="开启或关闭手机 QQ 远程控制">
+                                    <TextBlock Text="{Binding QqBadgeText}" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="25" Padding="8,0" Margin="0,0,5,5"
+                                        Command="{Binding CycleTransparencyCommand}" ToolTip="切换底部小条的透明程度">
+                                    <TextBlock Text="{Binding OpacityBtnText, StringFormat=透明度:{0}}" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="25" Padding="8,0" Margin="0,0,5,5"
+                                        Command="{Binding ResetSessionStatsCommand}" ToolTip="清零本次收获重新统计">
+                                    <TextBlock Text="清零本次" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="25" Padding="8,0" Margin="0,0,5,5"
+                                        Command="{Binding CopyTextReportCommand}" ToolTip="复制今天的挂机收获文字">
+                                    <TextBlock Text="复制战报" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudPillBtn}" Height="25" Padding="8,0" Margin="0,0,0,5"
+                                        Command="{Binding ResetAnchorPositionCommand}" ToolTip="把小窗复位回游戏左下角">
+                                    <TextBlock Text="复位位置" FontSize="11" VerticalAlignment="Center" />
+                                </Button>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- 态 2A：游戏内常驻极微呼吸贴字胶囊（拖动即存位置，双击展开/收起） -->
+            <Border x:Name="NativeCapsuleBorder"
+                    Grid.Row="1"
+                    HorizontalAlignment="Left"
+                    CornerRadius="9"
+                    Background="{Binding CapsuleBgBrush}"
+                    BorderBrush="{Binding CapsuleBorderBrush}"
+                    BorderThickness="1"
+                    Padding="10,5"
+                    Cursor="SizeAll"
+                    MouseLeftButtonDown="DragZone_MouseLeftButtonDown"
+                    MouseMove="DragZone_MouseMove"
+                    MouseLeftButtonUp="DragZone_MouseLeftButtonUp">
+                <Border.Effect>
+                    <DropShadowEffect ShadowDepth="1" BlurRadius="10" Opacity="0.72" Color="#000000" />
+                </Border.Effect>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Grid Width="11" Height="11" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <Ellipse Width="6.5" Height="6.5" Fill="{Binding PhaseAccentBrush}" Style="{StaticResource PulseHaloEllipse}" />
+                        <Ellipse Width="6.5" Height="6.5" Fill="{Binding PhaseAccentBrush}" />
+                    </Grid>
+
+                    <TextBlock Text="{Binding CapsuleSummaryText}"
+                               Foreground="#F8FAFC" FontSize="11.5" FontWeight="SemiBold"
+                               VerticalAlignment="Center" MaxWidth="280" TextTrimming="CharacterEllipsis" Margin="0,0,8,0" />
+
+                    <Button Style="{StaticResource HudPillBtn}"
+                            Height="22" Padding="8,0" Margin="0,0,3,0"
+                            Command="{Binding CapsulePrimaryActionCommand}"
+                            ToolTip="暂停或继续挂机（BetterGI 没打开时会帮你自动打开）">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon FontSize="11.5" Margin="0,0,3.5,0">
+                                <ui:SymbolIcon.Style>
+                                    <Style TargetType="ui:SymbolIcon">
+                                        <Setter Property="Symbol" Value="Pause20" />
+                                        <Setter Property="Foreground" Value="#FBBF24" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsPausedState}" Value="True">
+                                                <Setter Property="Symbol" Value="Play20" />
+                                                <Setter Property="Foreground" Value="#34D399" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsBgiOffline}" Value="True">
+                                                <Setter Property="Symbol" Value="Play20" />
+                                                <Setter Property="Foreground" Value="#38BDF8" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ui:SymbolIcon.Style>
+                            </ui:SymbolIcon>
+                            <TextBlock Text="{Binding CapsuleActionBtnText}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Style="{StaticResource HudGhostBtn}"
+                            Height="22" Width="22" Padding="0"
+                            Command="{Binding ToggleExpandCommand}"
+                            ToolTip="展开或收起伴随小窗">
+                        <ui:SymbolIcon FontSize="13" Foreground="#CBD5E1">
+                            <ui:SymbolIcon.Style>
+                                <Style TargetType="ui:SymbolIcon">
+                                    <Setter Property="Symbol" Value="ChevronUp20" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsExpanded}" Value="True">
+                                            <Setter Property="Symbol" Value="ChevronDown20" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ui:SymbolIcon.Style>
+                        </ui:SymbolIcon>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

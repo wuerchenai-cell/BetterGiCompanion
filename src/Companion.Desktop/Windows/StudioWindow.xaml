@@ -1,0 +1,271 @@
+<ui:FluentWindow x:Class="Companion.Desktop.Windows.StudioWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:views="clr-namespace:Companion.Desktop.Views"
+                 Title="BetterGI 原神挂机助手"
+                 Width="880" Height="600"
+                 MinWidth="760" MinHeight="500"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 Background="{StaticResource StudioBgDeepBrush}">
+
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+        <Style x:Key="NavButtonStyle" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource StudioTextSecondaryBrush}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Padding" Value="12,10" />
+            <Setter Property="Margin" Value="8,2.5" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Border x:Name="Indicator"
+                                        Width="3" Height="16"
+                                        HorizontalAlignment="Left"
+                                        Margin="-8,0,0,0"
+                                        CornerRadius="2"
+                                        Background="{StaticResource GoldAccentGradient}"
+                                        Visibility="Collapsed" />
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#16FFFFFF" />
+                                <Setter Property="Foreground" Value="#F8FAFC" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{StaticResource GoldSoftGlassBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#48EBC56E" />
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible" />
+                                <Setter Property="Foreground" Value="#FCE7A2" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="TopPulseHalo" TargetType="Ellipse">
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+            <Setter Property="RenderTransform">
+                <Setter.Value>
+                    <ScaleTransform ScaleX="1" ScaleY="1" />
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                    <BeginStoryboard>
+                        <Storyboard RepeatBehavior="Forever">
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" From="1" To="2.1" Duration="0:0:1.8" />
+                            <DoubleAnimation Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" From="1" To="2.1" Duration="0:0:1.8" />
+                            <DoubleAnimation Storyboard.TargetProperty="Opacity" From="0.7" To="0" Duration="0:0:1.8" />
+                        </Storyboard>
+                    </BeginStoryboard>
+                </EventTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 顶部简洁标题栏 + 实时状态与快捷换号/浮窗入口 -->
+        <Grid Grid.Row="0" Background="#0D121B">
+            <ui:TitleBar Title="BetterGI 原神挂机助手" Height="46" VerticalAlignment="Center" />
+
+            <StackPanel Orientation="Horizontal"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Center"
+                        Margin="0,0,148,0">
+                <Border Visibility="{Binding HasPowerCountdown, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource StudioBadgeBorder}"
+                        Background="{StaticResource StudioDangerSoftBrush}"
+                        BorderBrush="{StaticResource StudioDangerBrush}"
+                        Margin="0,0,8,0">
+                    <TextBlock Text="{Binding TopPowerCountdownText}"
+                               Foreground="{StaticResource StudioDangerBrush}" FontSize="11.5" FontWeight="SemiBold" />
+                </Border>
+
+                <Border Style="{StaticResource StudioBadgeBorder}"
+                        Background="{Binding TopPhaseSoft}"
+                        BorderBrush="{Binding TopPhaseAccent}"
+                        Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Grid Width="10" Height="10" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="{Binding TopPhaseAccent}" Style="{StaticResource TopPulseHalo}" />
+                            <Ellipse Width="6" Height="6" Fill="{Binding TopPhaseAccent}" />
+                        </Grid>
+                        <TextBlock Text="{Binding TopPhaseText}"
+                                   Foreground="{Binding TopPhaseAccent}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource StudioBadgeBorder}"
+                        Background="#182132" BorderBrush="#2C3B54" Margin="0,0,8,0">
+                    <StackPanel Orientation="Horizontal">
+                        <ui:SymbolIcon Symbol="Person20" FontSize="12" Foreground="#60A5FA" Margin="0,0,5,0" />
+                        <TextBlock Text="{Binding TopAccountText}" Foreground="#E2E8F0" FontSize="11.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
+
+                <ui:Button Appearance="Secondary" Padding="10,4" Margin="0,0,6,0"
+                           Command="{Binding QuickSwitchAccountCommand}" ToolTip="自动切换到另一个已记住的账号">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:SymbolIcon Symbol="ArrowSwap20" FontSize="12.5" Margin="0,0,4,0" />
+                        <TextBlock Text="换号" FontSize="11.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ui:Button>
+                <ui:Button Appearance="Secondary" Padding="10,4"
+                           Command="{Binding ShowMiniHudCommand}" ToolTip="显示游戏内小浮窗">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:SymbolIcon Symbol="PictureInPicture20" FontSize="12.5" Margin="0,0,4,0" />
+                        <TextBlock Text="显示小窗" FontSize="11.5" VerticalAlignment="Center" />
+                    </StackPanel>
+                </ui:Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- 主体两栏：左侧精简 5 页大白话导航 + 右侧工作区 -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="172" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0"
+                    Background="#0E131D"
+                    BorderBrush="{StaticResource StudioBorderSubtleBrush}"
+                    BorderThickness="0,1,1,0">
+                <DockPanel>
+                    <Border DockPanel.Dock="Bottom" Margin="10,0,10,12" Padding="10,9"
+                            Background="#151D2B" CornerRadius="9" BorderBrush="#28354B" BorderThickness="1">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Lightbulb20" FontSize="13" Foreground="#EBC56E" Margin="0,0,5,0" />
+                                <TextBlock Text="小技巧" Foreground="#FCE7A2" FontSize="11.5" FontWeight="SemiBold" />
+                            </StackPanel>
+                            <TextBlock Text="按 Alt+~ 可随时隐藏或呼出游戏小窗" Foreground="#94A3B8" FontSize="10.5" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding CurrentVersionBadge, StringFormat=当前版本：{0}}" Foreground="#64748B" FontSize="10" Margin="0,5,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <StackPanel Margin="0,12,0,0">
+                        <TextBlock Text="常用功能" Foreground="#64748B" FontSize="11" FontWeight="SemiBold" Margin="18,2,0,6" />
+
+                        <RadioButton Style="{StaticResource NavButtonStyle}" GroupName="StudioNav" IsChecked="{Binding IsNav0, Mode=OneWay}"
+                                     Command="{Binding NavigateToCommand}" CommandParameter="0">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Home20" FontSize="15" Margin="0,0,9,0" />
+                                <TextBlock Text="首页" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{StaticResource NavButtonStyle}" GroupName="StudioNav" IsChecked="{Binding IsNav1, Mode=OneWay}"
+                                     Command="{Binding NavigateToCommand}" CommandParameter="1">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Sparkle20" FontSize="15" Margin="0,0,9,0" />
+                                <TextBlock Text="挑材料刷" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{StaticResource NavButtonStyle}" GroupName="StudioNav" IsChecked="{Binding IsNav2, Mode=OneWay}"
+                                     Command="{Binding NavigateToCommand}" CommandParameter="2">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="People20" FontSize="15" Margin="0,0,9,0" />
+                                <TextBlock Text="切换账号" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <TextBlock Text="手机与设置" Foreground="#64748B" FontSize="11" FontWeight="SemiBold" Margin="18,14,0,6" />
+
+                        <RadioButton Style="{StaticResource NavButtonStyle}" GroupName="StudioNav" IsChecked="{Binding IsNav3, Mode=OneWay}"
+                                     Command="{Binding NavigateToCommand}" CommandParameter="3">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Chat20" FontSize="15" Margin="0,0,9,0" />
+                                <TextBlock Text="手机 QQ 遥控" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </RadioButton>
+
+                        <RadioButton Style="{StaticResource NavButtonStyle}" GroupName="StudioNav" IsChecked="{Binding IsNav4, Mode=OneWay}"
+                                     Command="{Binding NavigateToCommand}" CommandParameter="4">
+                            <StackPanel Orientation="Horizontal">
+                                <ui:SymbolIcon Symbol="Settings20" FontSize="15" Margin="0,0,9,0" />
+                                <TextBlock Text="检查与设置" FontSize="12.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </RadioButton>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+
+            <!-- 右侧 5 个清爽页面（顶部含非最新版自动更新引导横幅） -->
+            <Border Grid.Column="1"
+                    Background="{StaticResource StudioCanvasGradient}"
+                    BorderBrush="{StaticResource StudioBorderSubtleBrush}"
+                    BorderThickness="0,1,0,0">
+                <DockPanel>
+                    <Border DockPanel.Dock="Top"
+                            Visibility="{Binding HasNewVersionAvailable, Converter={StaticResource BoolToVis}}"
+                            Background="#24EBC56E" BorderBrush="#66EBC56E" BorderThickness="0,0,0,1"
+                            Padding="16,9">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:Button Appearance="Primary" Padding="11,4" Margin="0,0,6,0" Command="{Binding OpenUpdateDownloadPageCommand}">
+                                    <TextBlock Text="前往下载最新版" FontSize="11.5" FontWeight="SemiBold" />
+                                </ui:Button>
+                                <ui:Button Appearance="Secondary" Padding="8,4" Command="{Binding DismissUpdateBannerCommand}">
+                                    <TextBlock Text="稍后" FontSize="11" />
+                                </ui:Button>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="15" Foreground="#FCE7A2" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding UpdateBannerHeadline}" Foreground="#FEF3C7" FontSize="12" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding UpdateBannerDetail}" Foreground="#E2E8F0" FontSize="11" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <TabControl x:Name="MainPageTabs"
+                            SelectedIndex="{Binding SelectedNavIndex}"
+                            SelectionChanged="MainPageTabs_SelectionChanged"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="0">
+                    <TabControl.RenderTransform>
+                        <TranslateTransform x:Name="PageSlideTransform" Y="0" />
+                    </TabControl.RenderTransform>
+                    <TabControl.ItemContainerStyle>
+                        <Style TargetType="TabItem">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </Style>
+                    </TabControl.ItemContainerStyle>
+
+                    <TabItem><views:DashboardView DataContext="{Binding Dashboard}" /></TabItem>
+                    <TabItem><views:SchedulerView DataContext="{Binding Scheduler}" /></TabItem>
+                    <TabItem><views:AccountsView DataContext="{Binding Accounts}" /></TabItem>
+                    <TabItem><views:RemoteBotView DataContext="{Binding RemoteBot}" /></TabItem>
+                    <TabItem><views:SettingsView DataContext="{Binding}" /></TabItem>
+                    </TabControl>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

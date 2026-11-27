@@ -1,0 +1,28 @@
+# .NET / Visual Studio / Rider Build Artifacts
+bin/
+obj/
+dist/
+dist_publish/
+*.user
+*.suo
+*.vs/
+.idea/
+TestResults/
+*.trx
+
+# 运行时个人数据与免密凭证（严禁提交到任何公开仓库！）
+hud_settings.json
+hud_account_vault.json
+hud_account_ledger.json
+hud_farm_cooldowns.json
+hud_schedule_plan.json
+hud_schedule_plan*.json
+*.bak
+logs/
+reports/
+icons_cache/
+*.log
+*.jsonl
+
+# 本地开发临时审计报告（可能包含本机磁盘路径）
+AUDIT_REPORT_*.md

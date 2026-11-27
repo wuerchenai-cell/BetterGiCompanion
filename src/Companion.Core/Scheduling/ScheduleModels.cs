@@ -1,0 +1,472 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Companion.Core.Scheduling;
+
+/// <summary>
+/// 排班阶段任务类型
+/// </summary>
+public static class FarmTaskKinds
+{
+    public const string Pathing = "pathing";
+    public const string Solo = "solo";
+    public const string Inventory = "inventory";
+    public const string JsScript = "js";
+}
+
+/// <summary>
+/// 单个排班阶段模型（兼容旧版 hud_schedule_plan.json 字段名）
+/// </summary>
+public sealed class FarmStage
+{
+    public string GroupName { get; set; } = string.Empty;
+    public string SourceKey { get; set; } = string.Empty;
+    public int DurationMinutes { get; set; } = 0;
+    public string TargetItemName { get; set; } = string.Empty;
+    public int TargetItemCount { get; set; } = 0;
+    public string PartyName { get; set; } = string.Empty;
+    public int RouteCount { get; set; }
+    public string TaskKind { get; set; } = FarmTaskKinds.Pathing;
+    public string SoloTaskName { get; set; } = string.Empty;
+    public List<string> InventoryItemNames { get; set; } = new();
+    /// <summary>是否对该阶段显式启用草神扫码背包净增校准</summary>
+    public bool EnableBagSync { get; set; } = false;
+
+    public string DurationDisplay => DurationMinutes > 0
+        ? (DurationMinutes >= 60 && DurationMinutes % 60 == 0 ? $"{DurationMinutes / 60} 小时" : $"{DurationMinutes} 分钟")
+        : (TargetItemCount > 0 ? $"目标 {TargetItemCount} 个" : "不限时刷完");
+
+    public string StageMetaDisplay
+    {
+        get
+        {
+            string party = !string.IsNullOrWhiteSpace(PartyName) ? $" · 切队：{PartyName}" : " · 按本号自动配队";
+            return $"{DurationDisplay}{party}";
+        }
+    }
+}
+
+/// <summary>
+/// 持久化排班计划（兼容旧版 hud_schedule_plan.json）
+/// </summary>
+public sealed class FarmPlan
+{
+    public bool ResumeFromBreakpoint { get; set; } = true;
+    public bool StandbyOnComplete { get; set; } = true;
+    /// <summary>是否允许对含草神扫码（nahida_collect）的采集路线自动通过背包前后差值补录真实数量</summary>
+    public bool EnableBagSync { get; set; } = true;
+    /// <summary>当前账号是否优先使用草神（纳西妲）专属路线；false 时严格优先无草神通用路线，防止无草神小号卡住！</summary>
+    public bool PreferNahidaRoutes { get; set; } = false;
+    public List<FarmStage> Stages { get; set; } = new();
+}
+
+/// <summary>
+/// 统一目标选项（涵盖用户已有 ScriptGroup + 全图鉴 AutoPathing 200+ 素材）
+/// </summary>
+public sealed class TargetOption
+{
+    public string GroupName { get; init; } = string.Empty;
+    public string SourceKey { get; init; } = string.Empty;
+    public string Category { get; init; } = "配置组";
+    public string Region { get; init; } = string.Empty;
+    public int EnabledPathingCount { get; init; }
+    public IReadOnlyList<string> RouteRelativePaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> SearchAliases { get; init; } = Array.Empty<string>();
+    public bool IsCatalogEntry => !string.IsNullOrWhiteSpace(SourceKey);
+    public int EstimatedMinutes => Math.Max(1, (int)Math.Round(EnabledPathingCount * 0.9));
+    public string SpeedBadge => EnabledPathingCount <= 12 ? "快" : (EnabledPathingCount <= 40 ? "中" : "慢");
+    public string DisplayText => !IsCatalogEntry
+        ? $"[配置组] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）"
+        : $"[{Category}{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）";
+    public override string ToString() => DisplayText;
+}
+
+/// <summary>
+/// BetterGI 配置组与生效战斗策略透视信息（让战斗方案透明可见、一键诊断与切换）
+/// </summary>
+public sealed record ScriptGroupStrategyInfo(
+    string GroupName,
+    string FilePath,
+    int EnabledProjectCount,
+    string ConfiguredStrategyName,
+    string GlobalStrategyName,
+    bool IsAutoSelectStrategy,
+    string BeforeDetectDelay,
+    string CheckEndDelay,
+    int FightTimeoutSeconds,
+    bool FastCheckEnabled,
+    bool HasDuplicateAuthorRoutes,
+    string DuplicateAuthorSummary);
+
+/// <summary>
+/// 调度引擎 runtime_state.json 实时镜像
+/// </summary>
+public sealed class SchedulerRuntimeState
+{
+    public string UpdatedAt { get; set; } = string.Empty;
+    public string Mode { get; set; } = string.Empty;
+    public string ActiveGroup { get; set; } = string.Empty;
+    public string ActiveTaskKind { get; set; } = "pathing";
+    public bool ActiveIsInterrupt { get; set; }
+    public int ActiveDone { get; set; }
+    public int ActiveTotal { get; set; }
+    public int ActiveLimitMin { get; set; }
+    public string ActiveTargetItem { get; set; } = string.Empty;
+    public int ActiveTargetCount { get; set; }
+    public int InterruptDepth { get; set; }
+    public string SuspendedSummary { get; set; } = string.Empty;
+    public List<string> SuspendedStack { get; set; } = new();
+    public List<string> QueuedGroups { get; set; } = new();
+    public List<string> ActiveTriggers { get; set; } = new();
+    public bool StandbyOnComplete { get; set; } = true;
+    public long LastHandledCmdSeq { get; set; }
+    public int EngineVersion { get; set; }
+}
+
+/// <summary>
+/// 场景化一键工作流预设定义（如武器升级魔矿一条龙、清体力速刷等）
+/// </summary>
+public sealed record WorkflowPreset(
+    string Id,
+    string Title,
+    string Subtitle,
+    string Category,
+    string RecommendedPartyHint,
+    IReadOnlyList<string> TargetQueries,
+    bool CreateNativeScriptGroup = false,
+    IReadOnlyList<string>? NativeJsScripts = null);
+
+public static class BuiltInWorkflowPresets
+{
+    public static IReadOnlyList<WorkflowPreset> All { get; } = new List<WorkflowPreset>
+    {
+        new(
+            Id: "weapon_ore_forge",
+            Title: "武器经验魔矿一条龙",
+            Subtitle: "自动生成 BetterGI 配置组：矿产资源批发(智能CD挖矿) → 自动锻造魔矿(铁匠铺每日30个)",
+            Category: "武器养成",
+            RecommendedPartyHint: "需带钟离 / 大剑角色 / 莉奈娅",
+            TargetQueries: new[] { "萃凝晶", "水晶块" },
+            CreateNativeScriptGroup: true,
+            NativeJsScripts: new[] { "AbundantOre", "铁匠铺" }),
+        new(
+            Id: "fast_ore_run",
+            Title: "高产矿石速挖（萃凝晶 + 水晶块）",
+            Subtitle: "免建组直接连挖枫丹/纳塔萃凝晶与水晶块，自动记 72 小时刷新 CD",
+            Category: "武器养成",
+            RecommendedPartyHint: "推荐钟离或玛薇卡等大剑队",
+            TargetQueries: new[] { "萃凝晶", "水晶块" }),
+        new(
+            Id: "daily_resin_domain",
+            Title: "日常清体力 · 自动秘境",
+            Subtitle: "立即启动 BetterGI 原生自动秘境清体力，打完原地待命",
+            Category: "日常托管",
+            RecommendedPartyHint: "确保已在游戏内切好秘境主力队",
+            TargetQueries: new[] { "solo:AutoDomain" }),
+        new(
+            Id: "weekly_teapot_buy",
+            Title: "每周尘歌壶白嫖魔矿",
+            Subtitle: "生成/调用「尘歌壶洞天百宝购买」脚本一键换取每周 40 个精锻用魔矿",
+            Category: "武器养成",
+            RecommendedPartyHint: "任意队伍均可",
+            TargetQueries: Array.Empty<string>(),
+            CreateNativeScriptGroup: true,
+            NativeJsScripts: new[] { "尘歌壶洞天百宝购买" })
+    };
+}
+
+/// <summary>
+/// BetterGI 挖矿与岩石采集配队顾问（对齐 BetterGI 官方 MiningHandler.cs 22 名白名单角色）：
+/// 当玩家准备挖矿/采石珀/夜泊石/电气水晶时，自动校验当前队伍是否带了能敲碎岩石的角色，彻底杜绝角色在矿石旁干站发呆！
+/// </summary>
+public static class MiningPartyAdvisor
+{
+    public static readonly HashSet<string> SupportedMiningCharacters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "钟离", "雷泽", "坎蒂丝", "凝光", "莉奈娅",
+        "诺艾尔", "迪希雅", "玛薇卡", "娜维娅", "迪卢克", "荒泷一斗",
+        "优菈", "重云", "北斗", "辛焱", "早柚", "多莉", "卡维", "嘉明", "菲米尼", "基尼奇", "爱诺"
+    };
+
+    private static readonly string[] RockMiningKeywords =
+    {
+        "水晶块", "白铁块", "铁块", "魔晶矿", "星银矿", "紫晶块", "萃凝晶", "虹滴晶",
+        "石珀", "夜泊石", "矿", "矿石"
+    };
+
+    public static bool IsElectricalCrystalTarget(string? groupName, string? sourceKey)
+    {
+        string text = $"{groupName} {sourceKey}";
+        return text.Contains("电气水晶", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsRockMiningTarget(string? groupName, string? sourceKey)
+    {
+        string text = $"{groupName} {sourceKey}";
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (text.Contains("矿物", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string kw in RockMiningKeywords)
+        {
+            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    public static string? GetTargetHint(string? groupName, string? sourceKey)
+    {
+        if (IsElectricalCrystalTarget(groupName, sourceKey))
+            return "采集电气水晶需要队伍里带【火元素角色】（如香菱、班尼特、安柏、迪卢克等）把紫晶壳烧开，否则捡不到！";
+        if (IsRockMiningTarget(groupName, sourceKey))
+            return "挖矿需要当前 4 人队里带至少 1 位【钟离 / 雷泽 / 凝光 / 诺艾尔等任意双手剑角色】，否则 BetterGI 不会敲矿石（只会站在石头旁边发呆）！";
+        return null;
+    }
+
+    public static string? GetDispatchAdvisory(FarmPlan? plan, string? detectedPartyMembers)
+    {
+        if (plan?.Stages == null || plan.Stages.Count == 0) return null;
+
+        bool hasElec = plan.Stages.Any(s => IsElectricalCrystalTarget(s.GroupName, s.SourceKey));
+        bool hasMining = plan.Stages.Any(s => IsRockMiningTarget(s.GroupName, s.SourceKey));
+        if (!hasMining && !hasElec) return null;
+
+        if (hasElec && !hasMining)
+            return "提示：采集电气水晶请确保队里带了【火元素角色】（如香菱、班尼特、安柏等），否则打不开晶壳。";
+
+        if (!string.IsNullOrWhiteSpace(detectedPartyMembers))
+        {
+            var members = detectedPartyMembers
+                .Split(new[] { ',', '，', '、', ' ', '/', '|' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            bool hasMiner = members.Any(m => SupportedMiningCharacters.Contains(m));
+            if (hasMiner) return null; // 当前队伍已有挖矿角色，零打扰！
+
+            return $"挖矿必看提醒：当前队伍（{detectedPartyMembers}）里没有能敲矿的角色！BetterGI 不会用单手剑/法器/弓箭打石头，请在游戏里编入【钟离 / 雷泽 / 凝光 / 诺艾尔（新手白送）等任意双手剑角色】后再刷！";
+        }
+
+        return "挖矿小贴士：请确保游戏当前 4 人队里带了【钟离 / 雷泽 / 凝光 / 诺艾尔等任意双手剑角色】，BetterGI 才会自动敲碎矿石。";
+    }
+}
+
+/// <summary>
+/// 草神（纳西妲）扫码采集背包净增校准助手：
+/// BetterGI 的纳西妲长按 E 隔空采集植物不触发 F 键交互日志；本助手自动识别含 nahida_collect 动作的路线或草神特产采集任务，
+/// 为调度引擎提供干净的背包盘点物品名，实现零虚报、零重复累加的真实差额补录。
+/// </summary>
+public static class NahidaBagSyncAdvisor
+{
+    private static readonly string[] NonPlantExcludeKeywords =
+    {
+        "矿", "水晶", "白铁", "铁块", "魔晶", "星银", "紫晶", "萃凝晶", "虹滴晶", "石珀", "夜泊石",
+        "怪物", "锄地", "精英", "禽肉", "兽肉", "冷鲜肉", "神秘的肉", "鱼肉", "螃蟹", "鳗肉",
+        "晶蝶", "蝴蝶", "青蛙", "蜥蜴", "鳅鳅", "萤火虫", "圣金虫", "鬼兜虫", "苍晶螺", "幽光星星",
+        "海灵芝", "赤念果", "绯樱绣球", "定时分段排班", "一条龙", "全收集", "测试"
+    };
+
+    private static readonly string[] PlantSourceKeywords =
+    {
+        "地方特产", "食材与炼金", "食材", "植物", "采集物", "花", "蘑菇", "莲", "莓", "果", "草"
+    };
+
+    public static bool HasNahidaInParty(string? detectedPartyMembers)
+    {
+        if (string.IsNullOrWhiteSpace(detectedPartyMembers)) return false;
+        return detectedPartyMembers.Contains("纳西妲", StringComparison.OrdinalIgnoreCase)
+            || detectedPartyMembers.Contains("Nahida", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 判断是否为适合草神扫码的植物/特产采集阶段（用于队里有草神且路线本身未显式标 nahida_collect 时的兜底判断）
+    /// </summary>
+    public static bool IsPlantCollectStage(FarmStage? stage)
+    {
+        if (stage == null) return false;
+        string kind = string.IsNullOrWhiteSpace(stage.TaskKind) ? FarmTaskKinds.Pathing : stage.TaskKind.Trim().ToLowerInvariant();
+        if (kind != FarmTaskKinds.Pathing) return false;
+
+        string text = $"{stage.SourceKey} {stage.GroupName}";
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        foreach (string ex in NonPlantExcludeKeywords)
+        {
+            if (text.Contains(ex, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        foreach (string kw in PlantSourceKeywords)
+        {
+            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 扫描阶段对应的路线 JSON 是否包含 BetterGI 纳西妲扫码动作（"nahida_collect"），命中首条立即返回 true。
+    /// </summary>
+    public static bool RoutesContainNahidaCollect(string? bgiRoot, IEnumerable<string>? routes)
+    {
+        if (string.IsNullOrWhiteSpace(bgiRoot) || routes == null) return false;
+        string autoPathingRoot = System.IO.Path.Combine(bgiRoot, "User", "AutoPathing");
+        if (!System.IO.Directory.Exists(autoPathingRoot)) return false;
+
+        foreach (string rel in routes)
+        {
+            if (string.IsNullOrWhiteSpace(rel)) continue;
+            try
+            {
+                string fullPath = System.IO.Path.Combine(autoPathingRoot, rel.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                if (!System.IO.File.Exists(fullPath)) continue;
+                string content = System.IO.File.ReadAllText(fullPath, System.Text.Encoding.UTF8);
+                if (content.Contains("nahida_collect", StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            catch
+            {
+                // 单条路线读取异常时安全跳过，不影响主流程
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 解析该阶段用于背包净增校准的干净物品名；若不应启用则返回空字符串。
+    /// </summary>
+    public static string ResolveBagSyncItemName(
+        string? bgiRoot,
+        FarmStage? stage,
+        IEnumerable<string>? routes,
+        bool enableBagSync,
+        string? detectedPartyMembers = null)
+    {
+        if (!enableBagSync || stage == null) return string.Empty;
+        string kind = string.IsNullOrWhiteSpace(stage.TaskKind) ? FarmTaskKinds.Pathing : stage.TaskKind.Trim().ToLowerInvariant();
+        if (kind != FarmTaskKinds.Pathing) return string.Empty;
+
+        bool routeHasNahida = RoutesContainNahidaCollect(bgiRoot, routes);
+        bool partyPlantMatch = HasNahidaInParty(detectedPartyMembers) && IsPlantCollectStage(stage);
+        if (!stage.EnableBagSync && !routeHasNahida && !partyPlantMatch)
+            return string.Empty;
+
+        string rawName = !string.IsNullOrWhiteSpace(stage.TargetItemName)
+            ? stage.TargetItemName.Trim()
+            : ExtractCleanItemName(stage.GroupName);
+
+        if (string.IsNullOrWhiteSpace(rawName)) return string.Empty;
+        if (rawName is "定时分段排班" or "一条龙" or "锄地" or "全收集" or "怪物" or "矿物")
+            return string.Empty;
+
+        return rawName;
+    }
+
+    private static string ExtractCleanItemName(string? groupName)
+    {
+        if (string.IsNullOrWhiteSpace(groupName)) return string.Empty;
+        string s = groupName.Trim();
+        // 去掉括号备注或作者后缀，例如「琉璃袋(草神)」「清心（纳西妲）」「霓裳花@作者」-> 纯净物品名
+        int cut = s.IndexOfAny(new[] { '(', '（', '@', '[', '【' });
+        if (cut > 0) s = s[..cut].Trim();
+        int dashIdx = s.IndexOf('-', StringComparison.Ordinal);
+        if (dashIdx > 0)
+        {
+            string left = s[..dashIdx].Trim();
+            if (left.Length >= 2) s = left;
+        }
+        return s.Trim();
+    }
+}
+
+/// <summary>
+/// 任务阶段自动换队解析器：
+/// 根据每个阶段是「挖矿」「打怪/秘境」还是「采特产/植物」，自动套用当前账号配置的对应队伍名，
+/// 彻底解决连刷挖矿+打怪+采花时队伍不匹配的问题！
+/// </summary>
+public static class StagePartyResolver
+{
+    public enum StageRole
+    {
+        Unknown,
+        Mining,
+        Combat,
+        Gather
+    }
+
+    private static readonly string[] CombatKeywords =
+    {
+        "敌人与魔物", "怪物", "锄地", "精英", "小怪", "秘境", "地脉", "讨伐",
+        "丘丘", "遗迹", "史莱姆", "骗骗花", "愚人众", "盗宝团", "野伏众", "海乱鬼",
+        "发条机关", "纳塔龙众", "深渊法师", "镀金旅团", "蕈兽", "原海异种", "飘浮灵",
+        "债务处理人", "萤术士", "武士", "巡陆艇", "大灵", "魔像", "龙蜥", "圣骸兽", "AutoDomain"
+    };
+
+    public static StageRole ClassifyStage(FarmStage? stage)
+    {
+        if (stage == null) return StageRole.Unknown;
+        string kind = string.IsNullOrWhiteSpace(stage.TaskKind) ? FarmTaskKinds.Pathing : stage.TaskKind.Trim().ToLowerInvariant();
+        if (kind == FarmTaskKinds.Inventory) return StageRole.Unknown;
+        if (kind == FarmTaskKinds.Solo)
+        {
+            if (string.Equals(stage.SoloTaskName, "AutoDomain", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(stage.SoloTaskName, "AutoLeyLineOutcrop", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(stage.SoloTaskName, "AutoFight", StringComparison.OrdinalIgnoreCase))
+            {
+                return StageRole.Combat;
+            }
+            return StageRole.Unknown;
+        }
+
+        if (MiningPartyAdvisor.IsRockMiningTarget(stage.GroupName, stage.SourceKey))
+            return StageRole.Mining;
+
+        string text = $"{stage.SourceKey} {stage.GroupName}";
+        foreach (string kw in CombatKeywords)
+        {
+            if (text.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                return StageRole.Combat;
+        }
+
+        if (text.Contains("地方特产", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("食材", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("采集", StringComparison.OrdinalIgnoreCase) ||
+            NahidaBagSyncAdvisor.IsPlantCollectStage(stage))
+        {
+            return StageRole.Gather;
+        }
+
+        return StageRole.Unknown;
+    }
+
+    /// <summary>
+    /// 为未手动指定队伍的阶段自动匹配本号默认队伍名（绝不覆盖用户手动填好的阶段队伍）
+    /// </summary>
+    public static string ResolveDefaultParty(FarmStage? stage, Contracts.AccountFarmPreference? pref)
+    {
+        if (stage == null || pref == null) return string.Empty;
+        if (!string.IsNullOrWhiteSpace(stage.PartyName)) return stage.PartyName.Trim();
+
+        return ClassifyStage(stage) switch
+        {
+            StageRole.Mining => (pref.MiningPartyName ?? string.Empty).Trim(),
+            StageRole.Combat => (pref.CombatPartyName ?? string.Empty).Trim(),
+            StageRole.Gather => (pref.GatherPartyName ?? string.Empty).Trim(),
+            _ => string.Empty
+        };
+    }
+
+    /// <summary>
+    /// 批量给计划中的所有未填队伍阶段补齐当前账号的自动切队设置，并返回本次自动注入换队的阶段列表（便于明确回报给用户确认生效！）
+    /// </summary>
+    public static List<(string GroupName, string PartyName, StageRole Role)> ApplyDefaultParties(FarmPlan? plan, Contracts.AccountFarmPreference? pref)
+    {
+        var applied = new List<(string, string, StageRole)>();
+        if (plan?.Stages == null || pref == null) return applied;
+
+        foreach (var stage in plan.Stages)
+        {
+            if (!string.IsNullOrWhiteSpace(stage.PartyName)) continue;
+            var role = ClassifyStage(stage);
+            string resolved = ResolveDefaultParty(stage, pref);
+            if (!string.IsNullOrWhiteSpace(resolved))
+            {
+                stage.PartyName = resolved;
+                applied.Add((stage.GroupName, resolved, role));
+            }
+        }
+        return applied;
+    }
+}

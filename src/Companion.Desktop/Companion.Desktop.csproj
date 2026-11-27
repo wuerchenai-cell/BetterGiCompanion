@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>BgiHudPlugin</AssemblyName>
+    <RootNamespace>Companion.Desktop</RootNamespace>
+    <Description>BetterGI Companion Studio V2.0 — 企业级 BetterGI 伴随中控、双号免密调度、显式状态机与 QQ 远程智能控制</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WPF-UI" Version="3.0.5" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Companion.Core\Companion.Core.csproj" />
+    <ProjectReference Include="..\Companion.Application\Companion.Application.csproj" />
+    <ProjectReference Include="..\Companion.Infrastructure\Companion.Infrastructure.csproj" />
+    <ProjectReference Include="..\Companion.Automation.Windows\Companion.Automation.Windows.csproj" />
+    <ProjectReference Include="..\Companion.Bot.QQ\Companion.Bot.QQ.csproj" />
+  </ItemGroup>
+</Project>

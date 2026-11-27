@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>Companion.Infrastructure</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Companion.Core\Companion.Core.csproj" />
+    <ProjectReference Include="..\Companion.Application\Companion.Application.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="SchedulerEngine\main.js" LogicalName="Companion.SchedulerEngine.main.js" />
+    <EmbeddedResource Include="SchedulerEngine\manifest.json" LogicalName="Companion.SchedulerEngine.manifest.json" />
+  </ItemGroup>
+</Project>
