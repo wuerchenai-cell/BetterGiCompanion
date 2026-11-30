@@ -513,7 +513,7 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 ["durationMinutes"] = Math.Max(0, stage.DurationMinutes),
                 ["targetItemName"] = string.Empty,
                 ["targetItemCount"] = 0,
-                ["partyName"] = (stage.PartyName ?? string.Empty).Trim(),
+                ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
                 ["routes"] = new List<string> { $"[独立任务] {stage.GroupName}" }
             });
         }
@@ -553,7 +553,7 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             ["targetItemCount"] = Math.Max(0, stage.TargetItemCount),
             ["bagSyncItemName"] = bagSyncItem,
             ["bagSyncInterval"] = 5,
-            ["partyName"] = (stage.PartyName ?? string.Empty).Trim(),
+            ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
             ["routes"] = routes
         });
     }

@@ -304,4 +304,25 @@ public sealed class CoreDomainTests
         Assert.Equal(IntentKind.QueryCharacterBuild, unlisted.Primary.Kind);
         Assert.Equal("冰之女皇", unlisted.Primary.Slots.FarmTargetQuery);
     }
+
+    [Fact]
+    public void SwitchParty_PunctuationAndQuotes_AreCleanlySanitized()
+    {
+        foreach (string input in new[]
+        {
+            "换队，妮露绽放队",
+            "换队：妮露绽放队",
+            "换队, 妮露绽放队！",
+            "换队「妮露绽放队」",
+            "切队到：妮露绽放队",
+            "把队伍换成：妮露绽放队吧"
+        })
+        {
+            var r = IntentPipeline.Parse(input, TestAliases);
+            Assert.Equal(IntentKind.SwitchParty, r.Primary.Kind);
+            Assert.Equal("妮露绽放队", r.Primary.Slots.PartyName);
+        }
+
+        Assert.Equal("一点红", SlotExtractor.SanitizePartyName("，一点红！"));
+    }
 }

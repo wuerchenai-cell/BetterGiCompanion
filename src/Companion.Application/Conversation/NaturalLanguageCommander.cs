@@ -829,15 +829,15 @@ public sealed class NaturalLanguageCommander
                 : $"✅ 已保存：账号【{targetLabel}】标记为「无草神」，后续刷特产将自动避开草神专属路线、优先选用无草神通用路线！";
         }
 
-        // 3. 设置/清空 挖矿队 / 打怪队 / 采集队
+        // 3. 设置/清空 挖矿队 / 打怪队 / 采集队（兼容逗号/冒号/空格分隔，统一清洗标点）
         var partyMatch = System.Text.RegularExpressions.Regex.Match(
             msg,
-            @"^(?<act>设置|修改|绑定|清空|取消)?(?:本号|当前号?)?(?<role>挖矿|采矿|矿石|打怪|战斗|打架|锄地|采花|采集|特产)队(?:伍)?(?:为|设为|改成|是)?\s*(?<name>.*)$");
+            @"^(?<act>设置|修改|绑定|清空|取消)?(?:本号|当前号?)?(?<role>挖矿|采矿|矿石|打怪|战斗|打架|锄地|采花|采集|特产)队(?:伍)?[\s,，、:：\-—]*(?:为|设为|改成|是)?[\s,，、:：\-—]*(?<name>.*)$");
         if (partyMatch.Success)
         {
             string act = partyMatch.Groups["act"].Value;
             string role = partyMatch.Groups["role"].Value;
-            string partyName = partyMatch.Groups["name"].Value.Trim();
+            string partyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(partyMatch.Groups["name"].Value);
             bool isClear = act is "清空" or "取消" || partyName is "无" or "空" or "不换" or "取消";
             if (!isClear && string.IsNullOrWhiteSpace(partyName)) return null;
             if (string.IsNullOrWhiteSpace(curKey) || curKey == "default")

@@ -202,20 +202,49 @@ async function runSchedulerEngine(env) {
         return applied;
     }
 
+    function sanitizePartyName(raw) {
+        const s = String(raw || "").trim();
+        return s.replace(/^[\s\u3000,，、。.:：;；!！?？"'“”‘’【】\[\]「」《》()（）\-—·]+|[\s\u3000,，、。.:：;；!！?？"'“”‘’【】\[\]「」《》()（）\-—·]+$/g, "");
+    }
+
+    function escapeRegexChars(str) {
+        return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function buildFuzzyPartyPattern(cleanName) {
+        // 当精确名称因 OCR 漏识别末尾“队”字或尾巴误读符号（如“妮露绽放队口”）未命中时，构造高精准度容错正则
+        const trimmed = cleanName.replace(/(?:队伍|队)$/, "");
+        const core = trimmed.length >= 2 ? trimmed : cleanName;
+        if (core.length < 2) return null;
+        return `.*${escapeRegexChars(core)}.*`;
+    }
+
     async function switchPartySafe(partyName) {
-        if (!partyName || !partyName.trim()) return;
-        const target = partyName.trim();
+        const target = sanitizePartyName(partyName);
+        if (!target) return;
         logApi.info("[定时排班] 尝试切换队伍: {0}", target);
         let switchedOk = false;
+        const fuzzy = buildFuzzyPartyPattern(target);
         try {
             if (await genshinApi.switchParty(target)) {
+                switchedOk = true;
+            } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
+                logApi.info("[定时排班] 通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
                 switchedOk = true;
             } else {
                 logApi.info("[定时排班] 直接换队失败，前往七天神像重试...");
                 await genshinApi.tpToStatueOfTheSeven();
                 await genshinApi.returnMainUi();
-                switchedOk = Boolean(await genshinApi.switchParty(target));
+                if (await genshinApi.switchParty(target)) {
+                    switchedOk = true;
+                } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
+                    logApi.info("[定时排班] 七天神像处通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
+                    switchedOk = true;
+                }
                 await genshinApi.returnMainUi();
+            }
+            if (switchedOk) {
+                await sleepFn(350);
             }
         } catch (e) {
             if (isCancelError(e)) throw e;

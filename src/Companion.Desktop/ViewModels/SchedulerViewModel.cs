@@ -199,9 +199,12 @@ public sealed partial class SchedulerViewModel : ObservableObject
         string key = string.IsNullOrWhiteSpace(acc.AccountKey) ? "default" : acc.AccountKey;
         var pref = _settings.Current.GetOrCreateAccountPreference(key);
         pref.HasNahida = AccountHasNahida;
-        pref.MiningPartyName = (AccountMiningParty ?? string.Empty).Trim();
-        pref.CombatPartyName = (AccountCombatParty ?? string.Empty).Trim();
-        pref.GatherPartyName = (AccountGatherParty ?? string.Empty).Trim();
+        pref.MiningPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountMiningParty);
+        pref.CombatPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountCombatParty);
+        pref.GatherPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountGatherParty);
+        AccountMiningParty = pref.MiningPartyName;
+        AccountCombatParty = pref.CombatPartyName;
+        AccountGatherParty = pref.GatherPartyName;
         _settings.Save();
         RebuildAccountPrefSummary(acc.DisplayLabel, pref);
         Notify($"✅ 已保存账号【{acc.DisplayLabel}】的队伍与草神偏好！之后连刷挖矿/打怪/采花时会自动按这里配置的队伍切换（并仅对该账号生效，不会影响其他账号）。");

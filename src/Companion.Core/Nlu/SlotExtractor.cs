@@ -32,10 +32,10 @@ public static partial class SlotExtractor
     [GeneratedRegex(@"(?:刷完|跑完|打完|采完|弄完|结束后|全部完成|完后|等会)[^，,。；;]*(关机|关电脑|休眠|待机|睡眠)", RegexOptions.Compiled)]
     private static partial Regex PostPowerRegex();
 
-    [GeneratedRegex(@"^(?:把?队伍换成|把队换成|队换成|换队|切队|切换队伍|换队伍|切队伍)\s*(.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:把?队伍换成|把队换成|队换成|换队|切队|切换队伍|换队伍|切队伍)[\s,，、。:：;；\-—]*?(?:为|成|到|至)?[\s,，、。:：;；\-—]*(.+)$", RegexOptions.Compiled)]
     private static partial Regex DirectSwitchPartyRegex();
 
-    [GeneratedRegex(@"(?:帮我|给我|请)?(?:把?队伍换成|把队换成|队换成|换成队伍|切换队伍到|切队到|换队到)\s*([^\s，,。；;!！]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?:帮我|给我|请)?(?:把?队伍换成|把队换成|队换成|换成队伍|切换队伍到|切队到|换队到)[\s,，、。:：;；\-—]*([^\s，,。；;!！]+)", RegexOptions.Compiled)]
     private static partial Regex EmbeddedSwitchPartyRegex();
 
     [GeneratedRegex(@"^(?:设置备注|账号备注|备注|改名|起名|命名)\s*(\S+)\s+(.+)$", RegexOptions.Compiled)]
@@ -83,18 +83,18 @@ public static partial class SlotExtractor
         slots.IsConceptQuestion = ConceptQuestionMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase));
         slots.HasNegationBeforeAction = NegationBeforeFarmMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase));
 
-        // 2. 换队优先识别（Bug-26 & Bug-27：使用未转钟点前的原始 cleaned 保留“一点红”等队名！）
+        // 2. 换队优先识别（Bug-26 & Bug-27：使用未转钟点前的原始 cleaned 保留“一点红”等队名，并彻底清洗前导逗号/冒号/引号！）
         var directParty = DirectSwitchPartyRegex().Match(cleaned);
         if (directParty.Success)
         {
-            slots.PartyName = TrimPoliteTail(directParty.Groups[1].Value);
+            slots.PartyName = SanitizePartyName(directParty.Groups[1].Value);
         }
         else
         {
             var embParty = EmbeddedSwitchPartyRegex().Match(cleaned);
             if (embParty.Success)
             {
-                slots.PartyName = TrimPoliteTail(embParty.Groups[1].Value);
+                slots.PartyName = SanitizePartyName(embParty.Groups[1].Value);
             }
         }
 
@@ -343,6 +343,23 @@ public static partial class SlotExtractor
                 slots.PcTargetAccountQuery = cleanedCand;
             }
         }
+    }
+
+    /// <summary>
+    /// 统一净化队伍名：剥离首尾中英文逗号/冒号/引号/书名号/中括号与口语尾词，杜绝「换队，妮露绽放队」把逗号带进游戏 OCR 匹配导致换队失败！
+    /// </summary>
+    public static string SanitizePartyName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        char[] trimChars =
+        {
+            ' ', '\t', '\r', '\n', '\u3000',
+            ',', '，', '、', '。', '.', ':', '：', ';', '；', '!', '！', '?', '？',
+            '"', '\'', '“', '”', '‘', '’', '【', '】', '[', ']', '「', '」', '《', '》', '(', ')', '（', '）', '-', '—', '·'
+        };
+        string s = raw.Trim().Trim(trimChars);
+        s = TrimPoliteTail(s).Trim(trimChars);
+        return s;
     }
 
     private static string TrimPoliteTail(string s)

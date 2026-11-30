@@ -44,8 +44,10 @@ function createMockHost(initialFiles, options = {}) {
     const genshinApi = {
         async switchParty(name) {
             switchedParties.push(name);
+            if (options.onSwitchParty) return await options.onSwitchParty(name);
             return true;
         },
+        async tpToStatueOfTheSeven() { return true; },
         async returnMainUi() { return true; }
     };
 
@@ -581,6 +583,24 @@ async function runAllTests() {
         assert.ok(mockParty.logs.some(l => l.includes('[HUD_SCHEDULER] PARTY_SWITCHED NAME="挖矿队" OK=1')), "自动换队必须输出明确成功回执");
         passed++;
         console.log("  [PASS] 14. V8 草神扫码背包净增校准（阶段中+收尾精准同步，并与件数目标复用基准零重复开包）+ 换队回执");
+    }
+
+    // 15. 换队首尾标点清洗（「，妮露绽放队」->「妮露绽放队」）+ OCR 尾字误差容错正则重试
+    {
+        const mockClean = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: true,
+                standbyOnComplete: false,
+                stages: [{ groupName: "异种合成魔兽", taskKind: "pathing", partyName: "，妮露绽放队！", routes: ["m1.json"] }]
+            })
+        }, {
+            onSwitchParty: (name) => name === ".*妮露绽放.*" // 模拟精确名因游戏 OCR 多出尾字未命中，但容错正则命中！
+        });
+        await engine.runSchedulerEngine(mockClean.host);
+        assert.deepStrictEqual(mockClean.switchedParties, ["妮露绽放队", ".*妮露绽放.*"]);
+        assert.ok(mockClean.logs.some(l => l.includes('[HUD_SCHEDULER] PARTY_SWITCHED NAME="妮露绽放队" OK=1')));
+        passed++;
+        console.log("  [PASS] 15. 换队首尾标点清洗与 OCR 容错正则自动重试成功");
     }
 
     console.log(`\n🎉 Node.js 调度引擎测试全部通过：${passed}/${passed} PASS`);
