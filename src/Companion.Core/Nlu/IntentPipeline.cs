@@ -27,7 +27,7 @@ public static partial class IntentPipeline
     [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|帮我刷|给我刷|连刷|刷一下|采一下|打一下|先刷|运行|执行|跑一下|跑|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^。；;！!]+)", RegexOptions.Compiled)]
     private static partial Regex FarmActionRegex();
 
-    [GeneratedRegex(@"^(?:列出|浏览|找|找一下|查一下|看看有哪些|有哪些)\s*(配置组|原生配置组|秘境|副本|地脉|首领|BOSS|JS|脚本|特产|地方特产|怪物|魔物|矿石|矿物|食材|锄地|全部)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:列出|浏览|找|找一下|查一下|看看有哪些|有哪些)\s*(配置组|原生配置组|武器|武器养成|秘境|副本|地脉|首领|BOSS|JS|脚本|特产|地方特产|怪物|魔物|矿石|矿物|食材|锄地|全部)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex BrowseCatalogRegex();
 
     [GeneratedRegex(@"(?:每隔?|定时)\s*(\d+)\s*(?:分钟|分)\s*(?:汇报|播报|发进度|报一次|发状态)|(?:定时汇报|定时播报|自动汇报)\s*(\d+)\s*(?:分钟|分)?", RegexOptions.Compiled)]
@@ -48,7 +48,7 @@ public static partial class IntentPipeline
     [GeneratedRegex(@"(?:查背包|背包|查一下背包|查库存|看看有几个)\s*(.*)$", RegexOptions.Compiled)]
     private static partial Regex InventoryRegex();
 
-    [GeneratedRegex(@"(?:谁用|谁需要|哪些角色用|什么角色用)\s*(.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?:谁用|谁需要|哪些角色用|什么角色用|哪些武器用|什么武器用|什么用)\s*(.+)$", RegexOptions.Compiled)]
     private static partial Regex WhoUsesRegex();
 
     [GeneratedRegex(@"今天\s*([^\s，,。刷有几]+?)\s*(?:刷了|采了|打了|捡了|有多少|几个)", RegexOptions.Compiled)]
@@ -184,9 +184,9 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 3b：今日秘境日历、历练点、幽境危战、多账号全自动巡航（支持叠加完后关机/休眠）
-        if (text is "今日秘境" or "今天秘境" or "今日天赋" or "今天开什么本" or "今天开啥本" or "今天刷什么天赋" or "今天刷啥天赋" or "今日开放" ||
-            text.Contains("今天开哪些") || text.Contains("今天开什么天赋") || text.Contains("今日开放秘境"))
+        // 守卫 3b：今日秘境日历（含天赋书与武器突破材料）、历练点、幽境危战、多账号全自动巡航（支持叠加完后关机/休眠）
+        if (text is "今日秘境" or "今天秘境" or "今日天赋" or "今日武器" or "今天武器" or "今日武器本" or "今天武器本" or "今天开什么本" or "今天开啥本" or "今天刷什么天赋" or "今天刷啥天赋" or "今天刷什么武器" or "今天刷啥武器" or "今日开放" ||
+            text.Contains("今天开哪些") || text.Contains("今天开什么天赋") || text.Contains("今天开什么武器") || text.Contains("今日开放秘境"))
         {
             intents.Add(new ParsedIntent(IntentKind.QueryTodayDomains, 0.98, "TodayDomains", slots));
             return BuildReport(rawInput, text, slots, intents);
@@ -330,7 +330,7 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 8：角色培养查询 & 谁用材料查询（支持正交组合：排队养仆人 / 排队 养 仆人 / 插队养阿罗夏 / 刷完这个去养仆人！）
+        // 守卫 8：角色 & 武器全维培养查询 + 谁用材料反查（支持正交组合：排队养仆人 / 排队养仆人专武 / 插队养雾切 / 强化护摩 / 刷完这个去养龙王专武！）
         var whoUsesM = WhoUsesRegex().Match(coreText);
         if (whoUsesM.Success)
         {
@@ -338,44 +338,99 @@ public static partial class IntentPipeline
             intents.Add(new ParsedIntent(IntentKind.QueryWhoUsesMaterial, 0.95, "WhoUsesMaterial", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
-        // 剥离「去养 / 帮我养」中的轻动词前缀以统一识别角色养成
+        // 剥离「去养 / 帮我养」中的轻动词前缀以统一识别角色/武器养成
         string charProbe = Regex.Replace(coreText, @"^(?:去|帮我|给我|继续)?\s*", "");
-        bool isDirectCharFarm = charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
-                                charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
-                                charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
-                                charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
-                                (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
-                                slots.ScheduleMode != DispatchScheduleMode.Default; // 带明确「排队/插队/改刷」即表示直接执行养成编排！
-        if (charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
-            charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
-            charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
-            charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
-            (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
-            charProbe.Contains("突破") || charProbe.Contains("培养") || charProbe.Contains("要啥材料") || charProbe.Contains("用啥材料") || charProbe.StartsWith("养"))
+        bool isDirectBuildFarm = charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
+                                 charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
+                                 charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
+                                 charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
+                                 (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
+                                 slots.ScheduleMode != DispatchScheduleMode.Default; // 带明确「排队/插队/改刷」即表示直接执行养成编排！
+        bool hasExplicitWeaponCue = charProbe.Contains("专武", StringComparison.Ordinal) ||
+                                    charProbe.Contains("武器", StringComparison.Ordinal) ||
+                                    charProbe.StartsWith("强化", StringComparison.Ordinal) ||
+                                    charProbe.StartsWith("精炼", StringComparison.Ordinal) ||
+                                    charProbe.StartsWith("升武器", StringComparison.Ordinal) ||
+                                    charProbe.StartsWith("拉武器", StringComparison.Ordinal);
+        bool hasBuildTrigger = hasExplicitWeaponCue ||
+                               charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
+                               charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
+                               charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
+                               charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
+                               (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
+                               charProbe.Contains("突破", StringComparison.Ordinal) ||
+                               charProbe.Contains("培养", StringComparison.Ordinal) ||
+                               charProbe.Contains("要啥材料", StringComparison.Ordinal) ||
+                               charProbe.Contains("用啥材料", StringComparison.Ordinal) ||
+                               charProbe.StartsWith("养", StringComparison.Ordinal);
+        if (hasBuildTrigger)
         {
+            // 清洗动作词，供精确/模糊匹配武器或角色（如「养 雾切」→「雾切」、「强化 护摩」→「护摩」）
+            string strippedBuildTarget = charProbe
+                .Replace("培养", "").Replace("突破材料", "").Replace("突破", "")
+                .Replace("要啥材料", "").Replace("用啥材料", "").Replace("刷材料", "").Replace("材料全刷", "").Replace("全刷材料", "").Replace("材料", "");
+            foreach (string pre in new[] { "直接养武器", "直接养", "一键养武器", "一键养", "我要养", "帮我养", "帮我把", "想养", "养武器", "升武器", "拉武器", "强化武器", "精炼武器", "强化", "精炼", "养", "给" })
+            {
+                if (strippedBuildTarget.StartsWith(pre, StringComparison.Ordinal))
+                {
+                    strippedBuildTarget = strippedBuildTarget[pre.Length..];
+                    break;
+                }
+            }
+            strippedBuildTarget = strippedBuildTarget.Trim();
+
+            // 规则 8a：含明确武器词（专武/武器/强化/精炼）时，严格优先走武器图鉴，杜绝「养 仆人专武」被角色「仆人」截胡！
+            if (hasExplicitWeaponCue)
+            {
+                var wpExplicit = WeaponMaterialCatalog.TryMatchWeapon(charProbe, allowLooseAlias: true)
+                    ?? WeaponMaterialCatalog.TryMatchWeapon(strippedBuildTarget, allowLooseAlias: true);
+                if (wpExplicit != null)
+                {
+                    slots.FarmTargetQuery = wpExplicit.Name;
+                    slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
+                    intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.96, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                    if (slots.PostPowerAction.HasValue)
+                        intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithWeaponBuild", slots));
+                    return BuildReport(rawInput, text, slots, intents);
+                }
+                if (strippedBuildTarget.Length is >= 2 and <= 12)
+                {
+                    slots.FarmTargetQuery = strippedBuildTarget;
+                    slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
+                    intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.86, "WeaponBuildUnlisted", slots));
+                    return BuildReport(rawInput, text, slots, intents);
+                }
+            }
+
+            // 规则 8b：通用养成词（「养 xxx / 排队养 xxx」）先查角色，未命中再查武器图鉴（如「养 雾切」「排队养赤月之形」「插队 养 护摩」）
             var ch = CharacterMaterialCatalog.TryMatchCharacter(charProbe, allowLooseAlias: true);
             if (ch != null)
             {
                 slots.FarmTargetQuery = ch.Name;
-                slots.AutoExecuteCharacterBuild = isDirectCharFarm;
-                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectCharFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
+                slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
+                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectBuildFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
                 if (slots.PostPowerAction.HasValue)
                     intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithCharBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
-            // 即使未来遇到尚未录入的新角色，发送「养 xxx / 排队养 xxx」也不再装糊涂回「没听懂」，而是明确交由角色培养处理器给出友好提示！
-            string fallbackChar = charProbe
-                .Replace("培养", "").Replace("突破材料", "").Replace("突破", "")
-                .Replace("要啥材料", "").Replace("用啥材料", "").Replace("刷材料", "").Replace("材料全刷", "").Replace("材料", "");
-            foreach (string pre in new[] { "直接养", "一键养", "我要养", "帮我养", "帮我把", "想养", "养", "给" })
+
+            var wpFallback = WeaponMaterialCatalog.TryMatchWeapon(strippedBuildTarget, allowLooseAlias: true)
+                ?? WeaponMaterialCatalog.TryMatchWeapon(charProbe, allowLooseAlias: false);
+            if (wpFallback != null)
             {
-                if (fallbackChar.StartsWith(pre, StringComparison.Ordinal)) { fallbackChar = fallbackChar[pre.Length..]; break; }
+                slots.FarmTargetQuery = wpFallback.Name;
+                slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
+                intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.95, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                if (slots.PostPowerAction.HasValue)
+                    intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithWeaponBuild", slots));
+                return BuildReport(rawInput, text, slots, intents);
             }
-            fallbackChar = fallbackChar.Trim();
-            if (fallbackChar.Length >= 2 && fallbackChar.Length <= 8)
+
+            // 规则 8c：未收录新角色/新武器友好兜底
+            if (strippedBuildTarget.Length is >= 2 and <= 8)
             {
-                slots.FarmTargetQuery = fallbackChar;
-                slots.AutoExecuteCharacterBuild = isDirectCharFarm;
+                slots.FarmTargetQuery = strippedBuildTarget;
+                slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
                 intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.85, "CharacterBuildUnlisted", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }

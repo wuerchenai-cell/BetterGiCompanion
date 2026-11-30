@@ -10,6 +10,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Companion.Application.Orchestration;
 using Companion.Core.Contracts;
+using Companion.Core.Knowledge;
 using Companion.Core.Scheduling;
 
 namespace Companion.Desktop.ViewModels;
@@ -100,7 +101,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
 
     public IReadOnlyList<string> Categories { get; } = new[]
     {
-        "全部", "配置组", "秘境副本", "地脉与首领", "JS脚本", "地方特产", "敌人与魔物", "矿物", "食材与炼金", "锄地专区"
+        "全部", "配置组", "武器养成", "秘境副本", "地脉与首领", "JS脚本", "地方特产", "敌人与魔物", "矿物", "食材与炼金", "锄地专区"
     };
     public IReadOnlyList<WorkflowPreset> Presets => BuiltInWorkflowPresets.All;
 
@@ -136,6 +137,21 @@ public sealed partial class SchedulerViewModel : ObservableObject
 
     private void UpdateMiningHint()
     {
+        if (SelectedTarget != null && SelectedTarget.IsWeaponTarget)
+        {
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
+            if (wp != null)
+            {
+                var (dom, _, openToday, schedNote) = GenshinKnowledgeGraph.ResolveDomain(wp.DomainBook);
+                string domTitle = dom != null ? $"{dom.DomainName}·{wp.DomainBook}" : wp.DomainBook;
+                TargetMiningHint = openToday
+                    ? $"武器养成【{wp.Name}】：今日武器秘境「{domTitle}」开放，点击「立即执行」或「加入队列」将自动展开为「武器秘境清体力（严守脆弱树脂保护）→ {wp.EliteMonster} → {wp.CommonMonster}」全套排班。"
+                    : $"武器养成【{wp.Name}】：武器秘境「{domTitle}」今日未开放（{schedNote}），将自动编排大世界「{wp.EliteMonster} → {wp.CommonMonster}」。";
+                HasTargetMiningHint = true;
+                return;
+            }
+        }
+
         string? hint = SelectedTarget != null
             ? MiningPartyAdvisor.GetTargetHint(SelectedTarget.GroupName, SelectedTarget.SourceKey)
             : (SelectedCategory == "矿物" ? MiningPartyAdvisor.GetTargetHint("矿物", "矿物") : null);
@@ -321,6 +337,33 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private async Task StartSelectedImmediatelyAsync()
     {
         if (SelectedTarget == null) { Notify("请先在左侧列表选择一个目标。"); return; }
+
+        if (SelectedTarget.IsWeaponTarget)
+        {
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
+            if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
+            var stages = CommandOrchestrator.BuildWeaponStages(
+                _bgiRootResolver(), _catalog, wp,
+                out bool openToday, out string domName, out string domNote, partyOverride: StagePartyName);
+            if (stages.Count == 0)
+            {
+                Notify($"未在本机找到武器【{wp.Name}】对应的大世界怪物路线且今日武器本未开放，请先点击「同步脚本库」。");
+                return;
+            }
+            var wPlan = new FarmPlan
+            {
+                ResumeFromBreakpoint = ResumeFromBreakpoint,
+                StandbyOnComplete = StandbyOnComplete,
+                Stages = stages
+            };
+            string chain = string.Join(" → ", stages.Select(s => s.GroupName));
+            Notify($"正在启动武器【{wp.Name}】全套养成（{chain}）...");
+            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan);
+            string note = openToday ? "" : $"\n（提示：武器本「{domName}」今日未开放，{domNote}）";
+            Notify(wr.Message + note);
+            return;
+        }
+
         var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {
@@ -340,6 +383,25 @@ public sealed partial class SchedulerViewModel : ObservableObject
         if (SelectedTarget.IsNativeScriptGroup || SelectedTarget.IsJsScript)
         {
             Notify("含 JS 的原生配置组/独立 JS 脚本由 BetterGI 原生调度器直启，请直接点击「立即执行」。");
+            return;
+        }
+        if (SelectedTarget.IsWeaponTarget)
+        {
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
+            if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
+            var stages = CommandOrchestrator.BuildWeaponStages(
+                _bgiRootResolver(), _catalog, wp,
+                out bool openToday, out string domName, out string domNote, partyOverride: StagePartyName);
+            if (stages.Count == 0)
+            {
+                Notify($"未在本机找到武器【{wp.Name}】对应路线，请先点击「同步脚本库」。");
+                return;
+            }
+            foreach (var st in stages) PlannedStages.Add(st);
+            string chain = string.Join(" → ", stages.Select(s => s.GroupName));
+            Notify(openToday
+                ? $"已为武器【{wp.Name}】展开并加入 {stages.Count} 段排班：{chain}"
+                : $"已为武器【{wp.Name}】加入 {stages.Count} 段大世界排班：{chain}（武器本「{domName}」今日未开放：{domNote}）");
             return;
         }
         PlannedStages.Add(CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName));
@@ -377,6 +439,24 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private async Task InterruptWithSelectedAsync()
     {
         if (SelectedTarget == null) { Notify("请先选择一个要插队的目标。"); return; }
+        if (SelectedTarget.IsWeaponTarget)
+        {
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
+            if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
+            var stages = CommandOrchestrator.BuildWeaponStages(
+                _bgiRootResolver(), _catalog, wp,
+                out _, out _, out _, partyOverride: StagePartyName);
+            if (stages.Count == 0) { Notify($"未在本机找到武器【{wp.Name}】对应路线，请先同步脚本库。"); return; }
+            var wPlan = new FarmPlan
+            {
+                ResumeFromBreakpoint = true,
+                StandbyOnComplete = StandbyOnComplete,
+                Stages = stages
+            };
+            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan, isInterrupt: true);
+            Notify(wr.Message);
+            return;
+        }
         var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {

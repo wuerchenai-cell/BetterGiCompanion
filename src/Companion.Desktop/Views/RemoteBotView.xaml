@@ -71,6 +71,12 @@
                         <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="直接养 阿罗夏">
                             <TextBlock Text="直接养 阿罗夏" FontSize="11.5" />
                         </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="养 仆人专武">
+                            <TextBlock Text="养 仆人专武" FontSize="11.5" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="排队 养 雾切">
+                            <TextBlock Text="排队 养 雾切" FontSize="11.5" />
+                        </ui:Button>
                         <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="全号清日常">
                             <TextBlock Text="全号清日常" FontSize="11.5" />
                         </ui:Button>
@@ -106,7 +112,7 @@
 
                     <Border Background="#15181E" BorderBrush="#282D37" BorderThickness="1" CornerRadius="6" Padding="10,7">
                         <TextBlock Foreground="#9AA3B2" FontSize="11" TextWrapping="Wrap">
-                            支持自然语言组合（如「先刷水晶块30分钟，再刷植绒草」）、直接发送材料名或角色名触发推荐、以及「每30分钟汇报 / 关闭定时汇报 / 检查更新」。
+                            支持自然语言组合（如「先刷水晶块30分钟，再刷植绒草」「排队 养 仆人专武」）、直接发送材料/角色/武器名触发推荐、运行中自动防冲撞保护，以及「每30分钟汇报 / 关闭定时汇报 / 检查更新」。
                         </TextBlock>
                     </Border>
                 </StackPanel>

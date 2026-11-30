@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Companion.Core.Accounts;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
+using Companion.Core.Knowledge;
 using Companion.Core.Scheduling;
 using Companion.Core.StateMachine;
 
@@ -208,6 +209,62 @@ public sealed class CommandOrchestrator
             PartyName = cleanParty,
             RouteCount = target.EnabledPathingCount
         };
+    }
+
+    /// <summary>
+    /// 武器全维养成智能混排构建器：
+    /// 自动联动原神凌晨 4 点换日星期日历，今日武器突破秘境开放时首段编入 AutoDomain 清体力（严守脆弱树脂红线 + 周日序号），
+    /// 随后自动衔接本机真实存在的精英怪与普通小怪地图追踪阶段（自动去重并由 6 场景自动切队分别切至秘境队与战斗队）。
+    /// </summary>
+    public static List<FarmStage> BuildWeaponStages(
+        string bgiRoot,
+        ITargetCatalogProvider catalog,
+        WeaponMaterialProfile weapon,
+        out bool domainOpenToday,
+        out string domainName,
+        out string domainScheduleNote,
+        DateTime? nowOverride = null,
+        string? partyOverride = null)
+    {
+        var stages = new List<FarmStage>();
+        var (kDomain, sunIdx, openToday, schedNote) = GenshinKnowledgeGraph.ResolveDomain(weapon.DomainBook, nowOverride);
+        domainOpenToday = openToday;
+        domainName = kDomain?.DomainName ?? weapon.DomainBook;
+        domainScheduleNote = schedNote;
+
+        string cleanParty = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(partyOverride);
+        if (kDomain != null && openToday)
+        {
+            stages.Add(new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoDomain,
+                GroupName = $"{kDomain.DomainName}·{weapon.DomainBook}",
+                SourceKey = $"domain:{kDomain.DomainName}",
+                DomainName = kDomain.DomainName,
+                RoundCount = 0, // 自动刷至原粹/浓缩树脂耗尽
+                SundaySelectedValue = sunIdx,
+                AllowFragileResin = false, // 树脂安全红线：默认绝不烧脆弱树脂！
+                PartyName = cleanParty,
+                RouteCount = 1
+            });
+        }
+
+        var seenMonsters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string monster in new[] { weapon.EliteMonster, weapon.CommonMonster })
+        {
+            if (string.IsNullOrWhiteSpace(monster) || !seenMonsters.Add(monster)) continue;
+            var (exact, cands) = catalog.ResolveTarget(bgiRoot, monster);
+            var chosen = (exact != null && !exact.IsWeaponTarget)
+                ? exact
+                : cands.FirstOrDefault(c => !c.IsWeaponTarget && string.Equals(c.GroupName, monster, StringComparison.OrdinalIgnoreCase))
+                  ?? cands.FirstOrDefault(c => !c.IsWeaponTarget);
+            if (chosen != null)
+            {
+                stages.Add(CreateStageFromTargetOption(chosen, partyName: cleanParty));
+            }
+        }
+
+        return stages;
     }
 
     public async Task<OperationResult> TogglePauseResumeAsync()

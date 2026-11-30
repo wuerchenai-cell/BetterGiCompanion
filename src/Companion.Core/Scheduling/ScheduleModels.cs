@@ -107,6 +107,8 @@ public sealed class TargetOption
     public int EnabledPathingCount { get; init; }
     public IReadOnlyList<string> RouteRelativePaths { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> SearchAliases { get; init; } = Array.Empty<string>();
+    /// <summary>可选展示副标题/配方摘要（仅用于列表显示，不参与模糊匹配以防串台）</summary>
+    public string SubtitleHint { get; init; } = string.Empty;
     public bool IsCatalogEntry => SourceKey.StartsWith("catalog:", StringComparison.OrdinalIgnoreCase);
     public bool IsNativeScriptGroup => SourceKey.StartsWith("nativegroup:", StringComparison.OrdinalIgnoreCase);
     public bool IsJsScript => SourceKey.StartsWith("js:", StringComparison.OrdinalIgnoreCase);
@@ -115,11 +117,13 @@ public sealed class TargetOption
     public bool IsBossTarget => SourceKey.StartsWith("boss:", StringComparison.OrdinalIgnoreCase);
     public bool IsStygianTarget => SourceKey.StartsWith("stygian:", StringComparison.OrdinalIgnoreCase);
     public bool IsClaimDailyTarget => SourceKey.StartsWith("claim:", StringComparison.OrdinalIgnoreCase);
+    public bool IsWeaponTarget => SourceKey.StartsWith("weapon:", StringComparison.OrdinalIgnoreCase);
     public bool IsUserScriptGroup => string.IsNullOrWhiteSpace(SourceKey) || IsNativeScriptGroup;
 
     public int EstimatedMinutes => Math.Max(1, (int)Math.Round(EnabledPathingCount * 0.9));
     public string SpeedBadge =>
         IsNativeScriptGroup || IsJsScript ? "JS" :
+        IsWeaponTarget ? "武器" :
         IsDomainTarget ? "秘境" :
         IsLeyLineTarget ? "地脉" :
         IsBossTarget ? "首领" :
@@ -132,6 +136,11 @@ public sealed class TargetOption
         {
             if (IsNativeScriptGroup) return $"[原生含JS] {GroupName}（共{EnabledPathingCount}项 · 原生直启）";
             if (IsJsScript) return $"[JS脚本] {GroupName}";
+            if (IsWeaponTarget)
+            {
+                string recipeHint = !string.IsNullOrWhiteSpace(SubtitleHint) ? $"（{SubtitleHint}）" : string.Empty;
+                return $"[武器养成{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}{recipeHint}";
+            }
             if (IsDomainTarget)
             {
                 string rewardHint = SearchAliases.Count > 0 ? $" · {SearchAliases[^1]}" : string.Empty;

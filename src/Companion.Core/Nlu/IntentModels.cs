@@ -32,6 +32,7 @@ public enum IntentKind
     LaunchOneDragon,
     CheckInventory,
     QueryCharacterBuild,
+    QueryWeaponBuild,
     QueryWhoUsesMaterial,
     ListCooldowns,
     ClearCooldown,

@@ -40,6 +40,36 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         ["混沌装置"] = new[] { "遗迹守卫" },
         ["混沌回路"] = new[] { "遗迹守卫" },
         ["混沌炉心"] = new[] { "遗迹守卫" },
+        ["混沌机关"] = new[] { "遗迹机兵" },
+        ["混沌枢纽"] = new[] { "遗迹机兵" },
+        ["混沌真眼"] = new[] { "遗迹机兵" },
+        ["残毁的剑柄"] = new[] { "魔像禁卫" },
+        ["裂断的剑柄"] = new[] { "魔像禁卫" },
+        ["剑柄"] = new[] { "魔像禁卫" },
+        ["秘源轴"] = new[] { "秘源机兵" },
+        ["秘源机鞘"] = new[] { "秘源机兵" },
+        ["秘源核心"] = new[] { "秘源机兵" },
+        ["浊水"] = new[] { "浊水幻灵" },
+        ["隐兽"] = new[] { "兽境之狼" },
+        ["晦暗刻像"] = new[] { "黑蛇众" },
+        ["黑晶"] = new[] { "黑蛇众" },
+        ["黯淡棱镜"] = new[] { "冬国仕女" },
+        ["棱镜"] = new[] { "冬国仕女" },
+        ["聚燃的石块"] = new[] { "熔岩游像" },
+        ["熔岩"] = new[] { "熔岩游像" },
+        ["意志碎片"] = new[] { "大灵显化身" },
+        ["大灵"] = new[] { "大灵显化身" },
+        ["折光芽"] = new[] { "深邃拟覆叶" },
+        ["冷裂壳"] = new[] { "炉壳山鼬" },
+        ["羽状鳍翅"] = new[] { "玄文兽" },
+        ["残翼"] = new[] { "圣骸兽" },
+        ["毁损棱镜"] = new[] { "元能构装体" },
+        ["构装体"] = new[] { "元能构装体" },
+        ["异界生命核"] = new[] { "隙境原体" },
+        ["隙境"] = new[] { "隙境原体" },
+        ["怀表"] = new[] { "愚人众风役人" },
+        ["风役人"] = new[] { "愚人众风役人" },
+        ["骨片"] = new[] { "龙蜥" },
         ["鸦印"] = new[] { "盗宝团" },
         ["徽记"] = new[] { "愚人众先遣队" },
         ["祭刀"] = new[] { "债务处理人" },
@@ -196,6 +226,8 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
             return all.Where(x => x.Category is "配置组" or "原生配置组(含JS)").ToList();
         if (q.Contains("秘境") || q.Contains("副本"))
             return all.Where(x => x.Category == "秘境副本").ToList();
+        if (q.Contains("武器") || q.Contains("专武"))
+            return all.Where(x => x.Category == "武器养成").ToList();
         if (q.Contains("地脉") || q.Contains("首领") || q.Contains("BOSS", StringComparison.OrdinalIgnoreCase))
             return all.Where(x => x.Category == "地脉与首领").ToList();
         if (q.Contains("JS", StringComparison.OrdinalIgnoreCase) || q.Contains("脚本"))
@@ -595,6 +627,21 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
                 Region = b.Region,
                 EnabledPathingCount = 1,
                 SearchAliases = b.Aliases.ToList()
+            });
+        }
+
+        // 76 把主流 5★/4★ 武器全维养成方案（自动按今日日历展开「武器秘境(若开放) + 精英怪 + 普通怪」排班！）
+        foreach (var w in WeaponMaterialCatalog.All)
+        {
+            results.Add(new TargetOption
+            {
+                GroupName = w.Name,
+                SourceKey = $"weapon:{w.Name}",
+                Category = "武器养成",
+                Region = $"{w.Rarity}★{w.WeaponType}",
+                EnabledPathingCount = 3,
+                SearchAliases = w.Aliases.ToList(),
+                SubtitleHint = $"{w.DomainBook} · {w.EliteMonster} · {w.CommonMonster}"
             });
         }
 

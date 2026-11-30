@@ -1547,4 +1547,110 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var qAfterRep = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
         Assert.Equal("REPLACE_ALL", qAfterRep[^1]!["type"]!.GetValue<string>());
     }
+
+    // ==================== 事故 AC（v3.1.0 养武器全闭环：日历混排 + 6 场景切队 + 防冲撞保护 + 角色/武器双反查） ====================
+    [Fact]
+    public async Task IncidentAC_V310_WeaponBuild_DomainCalendarMix_CollisionGuard_AndReverseLookup()
+    {
+        // 准备武器养成对应的本机怪物路径目录（赤月之形：魔像禁卫 + 发条机关；雾切之回光：遗迹机兵 + 野伏众）
+        foreach (string mob in new[] { "魔像禁卫", "发条机关", "遗迹机兵", "野伏众" })
+        {
+            string dir = Path.Combine(_bgiRoot, "User", "AutoPathing", "敌人与魔物", mob);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "01.json"), "{}");
+        }
+
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+
+        // 1. 验证 BuildWeaponStages 星期日历联动 + 脆弱树脂红线 + 6 场景自动配队（秘境队 -> 战斗队）
+        var crimson = WeaponMaterialCatalog.TryMatchWeapon("仆人专武");
+        Assert.NotNull(crimson);
+
+        var wedNoon = new DateTime(2026, 12, 2, 12, 0, 0); // 周三：无垢之海开放
+        var stagesWed = CommandOrchestrator.BuildWeaponStages(_bgiRoot, catalog, crimson!, out bool openWed, out string domWed, out _, wedNoon);
+        Assert.True(openWed);
+        Assert.Equal("深潮的余响", domWed);
+        Assert.Equal(3, stagesWed.Count);
+        Assert.Equal(FarmTaskKinds.AutoDomain, stagesWed[0].TaskKind);
+        Assert.False(stagesWed[0].AllowFragileResin); // 严守脆弱树脂红线！
+        Assert.Equal("魔像禁卫", stagesWed[1].GroupName);
+        Assert.Equal("发条机关", stagesWed[2].GroupName);
+
+        // 应用 6 场景队伍：首段武器秘境自动切「秘境队」，后两段大世界怪自动切「战斗队」！
+        var pref = new AccountFarmPreference { DomainPartyName = "雷九万班", CombatPartyName = "仆人战斗队" };
+        StagePartyResolver.ApplyDefaultParties(new FarmPlan { Stages = stagesWed }, pref);
+        Assert.Equal("雷九万班", stagesWed[0].PartyName);
+        Assert.Equal("仆人战斗队", stagesWed[1].PartyName);
+        Assert.Equal("仆人战斗队", stagesWed[2].PartyName);
+
+        var monNoon = new DateTime(2026, 11, 30, 12, 0, 0); // 周一：无垢之海未开放
+        var stagesMon = CommandOrchestrator.BuildWeaponStages(_bgiRoot, catalog, crimson!, out bool openMon, out _, out string monNote, monNoon);
+        Assert.False(openMon);
+        Assert.Contains("周三/周六/周日", monNote);
+        Assert.Equal(2, stagesMon.Count); // 仅编排精英怪 + 普通小怪，不盲目进错本！
+        Assert.Equal("魔像禁卫", stagesMon[0].GroupName);
+        Assert.Equal("发条机关", stagesMon[1].GroupName);
+
+        var sunNoon = new DateTime(2026, 12, 6, 12, 0, 0); // 周日：无垢之海序号 = 3
+        var stagesSun = CommandOrchestrator.BuildWeaponStages(_bgiRoot, catalog, crimson!, out bool openSun, out _, out _, sunNoon);
+        Assert.True(openSun);
+        Assert.Equal(3, stagesSun[0].SundaySelectedValue);
+
+        // 2. 模拟电脑正在运行「遗迹守卫」-> 验证「排队养仆人专武」0 冲撞 ENQUEUE + 「养 雾切 → 全刷」触发防冲撞保护！
+        string jsDir = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler");
+        Directory.CreateDirectory(jsDir);
+        File.WriteAllText(Path.Combine(jsDir, "runtime_state.json"), """{"mode":"running","activeGroup":"遗迹守卫","engineVersion":9}""");
+        string logPath = BgiLogStreamReader.GetTodayLogPath(_bgiRoot);
+        File.WriteAllText(logPath, """
+            [16:10:00.000] [INF] 配置组 "定时分段排班" 加载完成，共1个脚本
+            [16:10:01.000] [INF] [HUD_SCHEDULER] STAGE 1/1 GROUP="遗迹守卫" LIMIT_MIN=0 ROUTES=8 OFFSET=0 NEXT="原地待命"
+            [16:10:02.000] [INF] [HUD_SCHEDULER] ROUTE 2/8 GROUP="遗迹守卫"
+            """);
+        var runningSnap = monitor.PollOnce();
+        Assert.True(runningSnap.IsActivelyWorking);
+
+        string qPath = Path.Combine(jsDir, "command_queue.json");
+        var rEnqWeapon = await cmd.ExecuteAsync("排队养仆人专武");
+        Assert.Contains("赤月之形", rEnqWeapon.Text);
+        Assert.Contains("排队加入", rEnqWeapon.Text);
+        var q1 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("ENQUEUE", q1[^1]!["type"]!.GetValue<string>());
+        Assert.True(q1[^1]!["stages"]!.AsArray().Count >= 2);
+
+        // 查雾切方案 -> 回「全刷」必须被防冲撞保护拦截 -> 回「1」安全排队
+        var rMistQuery = await cmd.ExecuteAsync("养 雾切");
+        Assert.Contains("雾切之回光", rMistQuery.Text);
+        Assert.Contains("远海夷地", rMistQuery.Text);
+        Assert.Contains("遗迹机兵", rMistQuery.Text);
+        Assert.Contains("野伏众", rMistQuery.Text);
+
+        int countBeforeGuard = q1.Count;
+        var rMistGuard = await cmd.ExecuteAsync("全刷");
+        Assert.Contains("防冲撞保护", rMistGuard.Text);
+        var qAfterGuard = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal(countBeforeGuard, qAfterGuard.Count);
+
+        var rMistConfirm1 = await cmd.ExecuteAsync("1");
+        Assert.Contains("后续排队", rMistConfirm1.Text);
+        var qAfter1 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("ENQUEUE", qAfter1[^1]!["type"]!.GetValue<string>());
+
+        // 3. 裸发武器俗称「仆人专武」& 「谁用 野伏众」同时返回角色与武器 & 「列出 武器」
+        var rBareWeapon = await cmd.ExecuteAsync("仆人专武");
+        Assert.Contains("赤月之形", rBareWeapon.Text);
+        Assert.Contains("魔像禁卫", rBareWeapon.Text);
+
+        var rWhoUses = await cmd.ExecuteAsync("谁用 野伏众");
+        Assert.Contains("角色", rWhoUses.Text);
+        Assert.Contains("武器", rWhoUses.Text);
+        Assert.Contains("雾切之回光", rWhoUses.Text);
+
+        var rBrowse = await cmd.ExecuteAsync("列出 武器");
+        Assert.Contains("武器养成", rBrowse.Text);
+    }
 }

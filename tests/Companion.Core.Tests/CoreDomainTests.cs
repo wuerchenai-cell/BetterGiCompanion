@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Companion.Core.Accounts;
+using Companion.Core.Knowledge;
 using Companion.Core.Nlu;
 using Companion.Core.Scheduling;
 using Companion.Core.StateMachine;
@@ -488,5 +489,81 @@ public sealed class CoreDomainTests
         var pwr = IntentPipeline.Parse("刷完关机", TestAliases);
         Assert.Equal(IntentKind.SetPostPowerAction, pwr.Primary.Kind);
         Assert.Equal(PostCompletionPowerAction.Shutdown, pwr.Slots.PostPowerAction);
+    }
+
+    [Fact]
+    public void V310_WeaponCatalog_WeaponDomainCalendar_AndOrthogonalIntents()
+    {
+        // 1. 武器突破秘境星期轮换日历（含凌晨 4 点换日 + 周日精准序号 1/2/3）
+        var wedNoon = new DateTime(2026, 12, 2, 12, 0, 0); // 周三
+        var monNoon = new DateTime(2026, 11, 30, 12, 0, 0); // 周一
+        var sunNoon = new DateTime(2026, 12, 6, 12, 0, 0); // 周日
+        var thuEarly = new DateTime(2026, 12, 3, 2, 30, 0); // 周四凌晨 2:30 -> 原神仍算周三！
+
+        var (wDomOpen, _, isOpenWed, _) = GenshinKnowledgeGraph.ResolveDomain("无垢之海", wedNoon);
+        Assert.NotNull(wDomOpen);
+        Assert.Equal("深潮的余响", wDomOpen!.DomainName);
+        Assert.True(isOpenWed);
+
+        var (_, _, isOpenEarly, _) = GenshinKnowledgeGraph.ResolveDomain("无垢之海", thuEarly);
+        Assert.True(isOpenEarly); // 凌晨 4 点前算周三，无垢之海依然开放！
+
+        var (_, _, isOpenMon, monNote) = GenshinKnowledgeGraph.ResolveDomain("无垢之海", monNoon);
+        Assert.False(isOpenMon);
+        Assert.Contains("周三/周六/周日", monNote);
+
+        var (_, sunIdxSea, isOpenSun, _) = GenshinKnowledgeGraph.ResolveDomain("无垢之海", sunNoon);
+        Assert.True(isOpenSun);
+        Assert.Equal(3, sunIdxSea);
+
+        var (wInazuma, sunIdxInazuma, _, _) = GenshinKnowledgeGraph.ResolveDomain("远海夷地", sunNoon);
+        Assert.NotNull(wInazuma);
+        Assert.Equal("砂流之庭", wInazuma!.DomainName);
+        Assert.Equal(1, sunIdxInazuma);
+
+        string summaryWed = GenshinKnowledgeGraph.GetTodayOpenSummary(wedNoon);
+        Assert.Contains("无垢之海", summaryWed);
+        Assert.Contains("武器材料", summaryWed);
+
+        // 2. 武器 vs 角色严格消歧 + 正交调度时机（绝不把「养 仆人专武」误认成养角色仆人！）
+        var rWeaponQuery = IntentPipeline.Parse("养 仆人专武", TestAliases);
+        Assert.Equal(IntentKind.QueryWeaponBuild, rWeaponQuery.Primary.Kind);
+        Assert.Equal("赤月之形", rWeaponQuery.Slots.FarmTargetQuery);
+        Assert.False(rWeaponQuery.Slots.AutoExecuteCharacterBuild);
+
+        var rCharStillWorks = IntentPipeline.Parse("养 仆人", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, rCharStillWorks.Primary.Kind);
+        Assert.Equal("阿蕾奇诺", rCharStillWorks.Slots.FarmTargetQuery);
+
+        foreach (string phrase in new[] { "排队养仆人专武", "排队 养 赤月之形", "刷完这个去养仆人专武" })
+        {
+            var rq = IntentPipeline.Parse(phrase, TestAliases);
+            Assert.Equal(IntentKind.QueryWeaponBuild, rq.Primary.Kind);
+            Assert.Equal(DispatchScheduleMode.Enqueue, rq.Slots.ScheduleMode);
+            Assert.True(rq.Slots.AutoExecuteCharacterBuild);
+            Assert.Equal("赤月之形", rq.Slots.FarmTargetQuery);
+        }
+
+        var rIntMist = IntentPipeline.Parse("插队 养 雾切", TestAliases);
+        Assert.Equal(IntentKind.QueryWeaponBuild, rIntMist.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Interrupt, rIntMist.Slots.ScheduleMode);
+        Assert.True(rIntMist.Slots.AutoExecuteCharacterBuild);
+        Assert.Equal("雾切之回光", rIntMist.Slots.FarmTargetQuery);
+
+        var rDirectHoma = IntentPipeline.Parse("直接养 护摩", TestAliases);
+        Assert.Equal(IntentKind.QueryWeaponBuild, rDirectHoma.Primary.Kind);
+        Assert.True(rDirectHoma.Slots.AutoExecuteCharacterBuild);
+        Assert.Equal("护摩之杖", rDirectHoma.Slots.FarmTargetQuery);
+
+        var rEnhanceCatch = IntentPipeline.Parse("强化 鱼叉", TestAliases);
+        Assert.Equal(IntentKind.QueryWeaponBuild, rEnhanceCatch.Primary.Kind);
+        Assert.Equal("渔获", rEnhanceCatch.Slots.FarmTargetQuery);
+
+        Assert.Equal(IntentKind.QueryTodayDomains, IntentPipeline.Parse("今日武器本", TestAliases).Primary.Kind);
+        Assert.Equal(IntentKind.BrowseCatalog, IntentPipeline.Parse("列出 武器", TestAliases).Primary.Kind);
+
+        // 3. 武器素材反查
+        var useGolem = WeaponMaterialCatalog.FindWeaponsUsingMaterial("魔像禁卫");
+        Assert.Contains(useGolem, w => w.Name == "赤月之形");
     }
 }

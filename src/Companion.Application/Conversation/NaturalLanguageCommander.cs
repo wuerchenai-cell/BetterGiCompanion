@@ -59,6 +59,9 @@ public sealed class NaturalLanguageCommander
     private int _pendingCount;
     private TargetOption? _pendingCooldownTarget;
     private List<TargetOption> _pendingCharBundle = new();
+    private List<FarmStage> _pendingPresetStages = new();
+    private string _pendingPresetTitle = string.Empty;
+    private string _pendingPresetSuffix = string.Empty;
     private List<string> _pendingParties = new();
     private string _pendingCharName = string.Empty;
     private string _lastDiscussedMaterial = string.Empty;
@@ -202,7 +205,7 @@ public sealed class NaturalLanguageCommander
             // 手机端执行控制/刷图/换号动作后，附带紧凑 2 行进度与收获速览（纯查询/配置/菜单类不刷屏）
             bool skipFooter = report.Intents.Any(i => i.Kind is
                 IntentKind.Status or IntentKind.Menu or IntentKind.BrowseCatalog or
-                IntentKind.ListCooldowns or IntentKind.ListAccounts or IntentKind.QueryCharacterBuild or
+                IntentKind.ListCooldowns or IntentKind.ListAccounts or IntentKind.QueryCharacterBuild or IntentKind.QueryWeaponBuild or
                 IntentKind.QueryWhoUsesMaterial or IntentKind.QueryCombatStrategy or IntentKind.RunHealthDiagnostics or
                 IntentKind.SetAutoReport or IntentKind.QueryTodayDomains or IntentKind.Unknown);
             if (!skipFooter && !string.IsNullOrWhiteSpace(reply.Text))
@@ -377,11 +380,28 @@ public sealed class NaturalLanguageCommander
                     replies.Add(await HandleCharacterBuildAsync(state, slots.FarmTargetQuery ?? "", slots.AutoExecuteCharacterBuild, slots.ScheduleMode).ConfigureAwait(false));
                     break;
 
+                case IntentKind.QueryWeaponBuild:
+                    replies.Add(await HandleWeaponBuildAsync(state, slots.FarmTargetQuery ?? "", slots.AutoExecuteCharacterBuild, slots.ScheduleMode).ConfigureAwait(false));
+                    break;
+
                 case IntentKind.QueryWhoUsesMaterial:
-                    var users = CharacterMaterialCatalog.FindCharactersUsingMaterial(slots.FarmTargetQuery ?? "");
-                    replies.Add(users.Count > 0
-                        ? $"🔍 需要【{slots.FarmTargetQuery}】的角色共 {users.Count} 位：{string.Join("、", users.Select(u => u.Name))}"
-                        : $"暂未查到使用「{slots.FarmTargetQuery}」的角色突破记录。");
+                    string matQ = slots.FarmTargetQuery ?? "";
+                    var charUsers = CharacterMaterialCatalog.FindCharactersUsingMaterial(matQ);
+                    var weaponUsers = WeaponMaterialCatalog.FindWeaponsUsingMaterial(matQ);
+                    if (charUsers.Count == 0 && weaponUsers.Count == 0)
+                    {
+                        replies.Add($"暂未查到使用「{matQ}」的角色或武器突破记录。");
+                    }
+                    else
+                    {
+                        var whoSb = new StringBuilder();
+                        whoSb.AppendLine($"🔍 使用【{matQ}】的养成清单：");
+                        if (charUsers.Count > 0)
+                            whoSb.AppendLine($"• 角色（{charUsers.Count} 位）：{string.Join("、", charUsers.Select(u => u.Name))}");
+                        if (weaponUsers.Count > 0)
+                            whoSb.AppendLine($"• 武器（{weaponUsers.Count} 把）：{string.Join("、", weaponUsers.Select(w => w.Name))}");
+                        replies.Add(whoSb.ToString().TrimEnd());
+                    }
                     break;
 
                 case IntentKind.ListCooldowns:
@@ -744,6 +764,11 @@ public sealed class NaturalLanguageCommander
         bool bypassCooldown,
         string? leyLineCountry = null)
     {
+        if (target.IsWeaponTarget)
+        {
+            return await HandleWeaponBuildAsync(state, target.GroupName, autoExecute: true, scheduleMode).ConfigureAwait(false);
+        }
+
         if (!bypassCooldown && _settings.Current.EnableCooldownGuard && !target.IsDomainTarget && !target.IsLeyLineTarget && !target.IsBossTarget && !target.IsJsScript && !target.IsNativeScriptGroup)
         {
             var (onCd, _, reason) = _cooldowns.CheckCooldown(state.CurrentAccount.AccountKey, target.GroupName, target.Category);
@@ -791,6 +816,24 @@ public sealed class NaturalLanguageCommander
             int d = _pendingDuration, c = _pendingCount;
             ClearPendingContext();
             return await ExecuteResolvedTargetAsync(state, t, m, d, c, bypassCooldown: true).ConfigureAwait(false);
+        }
+        if (_pendingPresetStages.Count > 0)
+        {
+            string title = _pendingPresetTitle;
+            string suffix = _pendingPresetSuffix;
+            var stages = _pendingPresetStages.ToList();
+            var effMode = confirmMode != DispatchScheduleMode.Default ? confirmMode : _pendingScheduleMode;
+            ClearPendingContext();
+            var plan = new FarmPlan
+            {
+                ResumeFromBreakpoint = true,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = stages
+            };
+            string prefix = string.IsNullOrWhiteSpace(title)
+                ? string.Empty
+                : $"【{title}】养成编排（{string.Join(" → ", stages.Select(s => s.GroupName))}）：";
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, effMode, prefix, suffix).ConfigureAwait(false);
         }
         if (_pendingCharBundle.Count > 0)
         {
@@ -913,6 +956,72 @@ public sealed class NaturalLanguageCommander
         return $"【{prof.Name}】（{prof.Region}）核心养成素材：\n• 突破特产：{prof.Specialty}\n• 怪物掉落：{prof.MonsterDrop}\n{actionHint}";
     }
 
+    private async Task<string> HandleWeaponBuildAsync(SessionSnapshot state, string weaponQuery, bool autoExecute, DispatchScheduleMode scheduleMode = DispatchScheduleMode.Default)
+    {
+        var prof = WeaponMaterialCatalog.TryMatchWeapon(weaponQuery, allowLooseAlias: true);
+        if (prof == null)
+            return $"暂未收录武器「{weaponQuery}」的突破材料表，可直接发送「刷 武器材料/秘境名」或「刷 怪物名」启动（发送「列出 武器」可浏览已收录的 {WeaponMaterialCatalog.All.Count} 把主流武器）。";
+
+        var stages = CommandOrchestrator.BuildWeaponStages(
+            state.BgiRootPath, _catalog, prof,
+            out bool domainOpenToday, out string domainName, out string domainNote);
+
+        string domainStatusLine = domainOpenToday
+            ? $"• 武器秘境：{domainName} · {prof.DomainBook}（今日开放，已自动排入首段清体力 · 严守脆弱树脂保护{(string.IsNullOrWhiteSpace(domainNote) ? "" : "；" + domainNote)}）"
+            : $"• 武器秘境：{domainName} · {prof.DomainBook}（今日未开放；{domainNote}）";
+        string suffixNote = domainOpenToday
+            ? "\n（今日武器本已排入首段自动清体力，已开启脆弱树脂保护：绝不消耗脆弱树脂）"
+            : $"\n（今日武器本未开放，已自动仅编排大世界精英怪与小怪；{domainNote}）";
+
+        if (stages.Count == 0)
+        {
+            return $"【{prof.Name}】（{prof.Rarity}★{prof.WeaponType}）突破材料方案：\n" +
+                   $"{domainStatusLine}\n" +
+                   $"• 精英怪材料：{prof.EliteMonster}\n" +
+                   $"• 普通怪材料：{prof.CommonMonster}\n" +
+                   "⚠ 当前本机路线库暂未找到对应怪物路径且今日武器本未开放，请先在主控台点击「同步脚本库」补齐官方路线。";
+        }
+
+        if (autoExecute)
+        {
+            ClearPendingContext();
+            var plan = new FarmPlan
+            {
+                ResumeFromBreakpoint = true,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = stages
+            };
+            string chain = string.Join(" → ", stages.Select(s => s.GroupName));
+            string modeLabel = scheduleMode switch
+            {
+                DispatchScheduleMode.Enqueue => $"已为武器【{prof.Name}】排队加入养成连刷（{chain}）",
+                DispatchScheduleMode.Interrupt => $"已为武器【{prof.Name}】插队执行养成连刷（{chain}）",
+                _ => $"已启动武器【{prof.Name}】养成连刷（{chain}）"
+            };
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, scheduleMode, modeLabel, suffixNote).ConfigureAwait(false);
+        }
+
+        ClearPendingContext();
+        _pendingPresetStages = stages;
+        _pendingPresetTitle = $"{prof.Name}（{prof.Rarity}★{prof.WeaponType}）";
+        _pendingPresetSuffix = suffixNote;
+        _pendingScheduleMode = scheduleMode;
+        _lastDiscussedMaterial = prof.EliteMonster;
+        _lastContextAt = DateTime.Now;
+
+        string plannedChain = string.Join(" → ", stages.Select(s => s.GroupName));
+        string actionHint = state.IsActivelyWorking
+            ? $"当前正在执行【{state.GroupName}】，回复「排队」将【{plannedChain}】安全排到当前任务之后；回复「插队」优先执行；回复「替换」中止当前并改刷（下次也可直接发「排队 养 {prof.Name}」）。"
+            : $"今日一键编排：【{plannedChain}】\n回复「全刷」或「行」立即开刷（也可直接发「排队 养 {prof.Name}」或「直接养 {prof.Name}」）。";
+
+        return $"【{prof.Name}】（{prof.Rarity}★{prof.WeaponType}）突破养成方案：\n" +
+               $"{domainStatusLine}\n" +
+               $"• 精英怪材料：{prof.EliteMonster}\n" +
+               $"• 普通怪材料：{prof.CommonMonster}\n" +
+               "• 武器经验矿：需要精锻魔矿时可发「刷 萃凝晶 和 水晶块」\n" +
+               actionHint;
+    }
+
     /// <summary>
     /// 智能兜底处理器：支持裸发材料名/角色名自动识别、空队名交互选队、查询版本等，减少无效“没听懂”回复。
     /// </summary>
@@ -949,17 +1058,32 @@ public sealed class NaturalLanguageCommander
         // 2. 手机查询当前版本信息
         if (text is "版本" or "版本号" or "检查更新" or "查版本")
         {
-            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "3.0.1";
+            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "3.1.0";
             return $"当前版本：BetterGI Companion v{ver}\n已启用启动及每 6 小时自动检查更新（开源仓库：{_settings.Current.UpdateRepoOwnerAndName}）。";
         }
 
-        // 3. 裸发已知角色名（如直接发「阿罗夏」「龙王」）-> 直接给出养成材料并可回复确认开刷
-        if (text.Length is >= 2 and <= 6 && !text.Contains("什么") && !text.Contains("怎么"))
+        // 3. 裸发已知角色名/武器名/专武俗称（如直接发「阿罗夏」「仆人专武」「雾切」「护摩」）-> 直接给出养成材料并可回复确认开刷
+        if (text.Length is >= 2 and <= 10 && !text.Contains("什么") && !text.Contains("怎么"))
         {
+            if (text.Contains("专武", StringComparison.Ordinal) || text.Contains("武器", StringComparison.Ordinal))
+            {
+                var wpCue = WeaponMaterialCatalog.TryMatchWeapon(text, allowLooseAlias: true);
+                if (wpCue != null)
+                {
+                    return await HandleWeaponBuildAsync(state, wpCue.Name, autoExecute: false).ConfigureAwait(false);
+                }
+            }
+
             var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: true);
             if (ch != null)
             {
                 return await HandleCharacterBuildAsync(state, ch.Name, autoExecute: false).ConfigureAwait(false);
+            }
+
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(text, allowLooseAlias: true);
+            if (wp != null)
+            {
+                return await HandleWeaponBuildAsync(state, wp.Name, autoExecute: false).ConfigureAwait(false);
             }
 
             // 4. 裸发已知材料/怪物/矿石/配置组名（如直接发「慕风蘑菇」「水晶块」）-> 智能推荐一键开刷
@@ -1141,23 +1265,24 @@ public sealed class NaturalLanguageCommander
     internal static string BuildContextualMenu(SessionSnapshot s)
     {
         string accLabel = string.IsNullOrWhiteSpace(s.CurrentAccount.DisplayLabel) ? "默认账号" : s.CurrentAccount.DisplayLabel;
-        return $"BetterGI Companion v3.0 指令手册\n" +
+        return $"BetterGI Companion v3.1 指令手册\n" +
                $"当前状态：{s.PhaseDisplayName} · {accLabel}\n\n" +
                "1. 状态与统计\n" +
                "• 状态 / 截屏 / 今天 慕风蘑菇 刷了几个\n" +
-               "• 今日秘境 / 战斗方案 / 查配队 / 体检\n\n" +
+               "• 今日秘境 / 今日武器本 / 战斗方案 / 查配队 / 体检\n\n" +
                "2. 秘境副本、地脉与首领（默认严守绝不消耗脆弱树脂）\n" +
-               "• 刷 虹灵的净土 4次 / 刷 仆人圣遗物 / 打 公平 天赋本\n" +
+               "• 刷 虹灵的净土 4次 / 刷 仆人圣遗物 / 打 公平 天赋本 / 打 无垢之海\n" +
                "• 刷 摩拉花 4次 / 刷 经验花 / 刷 璃月 摩拉花\n" +
                "• 打 水形幻人 2次 / 打幽境危战 / 领历练点 / 一条龙\n\n" +
                "3. 大世界采集、连刷与原生 JS 脚本\n" +
                "• 刷 慕风蘑菇 / 刷 水晶块 30分钟 / 刷 晶蝶 50个\n" +
                "• 刷 慕风蘑菇 和 风车菊 / 先刷 虹灵的净土 4次 再刷 植绒草\n" +
-               "• 跑 尘歌壶洞天百宝购买 / 列出 秘境 / 列出 脚本 / 列出 特产\n" +
+               "• 跑 尘歌壶洞天百宝购买 / 列出 武器 / 列出 秘境 / 列出 脚本 / 列出 特产\n" +
                "• 插队 风车菊 / 排队 钩钩果 / 跳过 / 撤回\n\n" +
-               "4. 角色养成与背包盘点（支持排队/插队防冲撞）\n" +
-               "• 养 仆人（查材料）/ 排队 养 仆人 / 插队 养 阿罗夏 / 直接养 阿罗夏\n" +
-               "• 谁用 植绒草 / 查背包 植绒草\n\n" +
+               "4. 角色与武器全维养成（自动联动武器本日历 + 防冲撞）\n" +
+               "• 养 仆人 / 排队 养 仆人 / 直接养 阿罗夏\n" +
+               "• 养 仆人专武 / 排队 养 雾切 / 插队 养 护摩 / 直接养 龙王专武\n" +
+               "• 谁用 植绒草 / 谁用 魔像禁卫 / 查背包 植绒草\n\n" +
                "5. 分账号 6 场景队伍与草神路线\n" +
                "• 换队 / 换队 队伍名 / 查配队\n" +
                "• 设置挖矿队 / 设置打怪队 / 设置采集队 / 设置秘境队 / 设置首领队 / 设置好感队\n" +
@@ -1169,7 +1294,7 @@ public sealed class NaturalLanguageCommander
                "7. 流程控制、冷却与电源\n" +
                "• 暂停 / 继续 / 停止 / 跑完停 / 冷却 / 清冷却\n" +
                "• 30分钟后暂停 / 每30分钟汇报 / 刷完关机 / 取消关机\n" +
-               "提示：支持语音错别字自动纠错，直接发送材料/秘境/角色名也可自动识别。";
+               "提示：支持语音错别字自动纠错，直接发送材料/秘境/角色/武器名也可自动识别。";
     }
 
     private string? TryHandleAccountPrefShortcut(string? rawMessage, SessionSnapshot state)
@@ -1281,7 +1406,7 @@ public sealed class NaturalLanguageCommander
         return set.ToList();
     }
 
-    private bool HasAnyPending() => _pendingCollisionPlan != null || _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0 || _pendingParties.Count > 0;
+    private bool HasAnyPending() => _pendingCollisionPlan != null || _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0 || _pendingPresetStages.Count > 0 || _pendingParties.Count > 0;
 
     private void ClearPendingContext()
     {
@@ -1292,6 +1417,9 @@ public sealed class NaturalLanguageCommander
         _pendingCooldownTarget = null;
         _pendingCandidates.Clear();
         _pendingCharBundle.Clear();
+        _pendingPresetStages.Clear();
+        _pendingPresetTitle = string.Empty;
+        _pendingPresetSuffix = string.Empty;
         _pendingParties.Clear();
         _pendingCharName = string.Empty;
         _pendingScheduleMode = DispatchScheduleMode.Default;

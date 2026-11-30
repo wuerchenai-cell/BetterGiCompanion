@@ -72,7 +72,7 @@ public static class GenshinKnowledgeGraph
     };
 
     /// <summary>
-    /// 细粒度天赋/武器书名到开放星期与秘境名的映射（用于智能判断今天开不开本！）
+    /// 细粒度天赋书名到开放星期与秘境名的映射（用于智能判断今天开不开本！）
     /// </summary>
     public static IReadOnlyList<(string MaterialBook, string DomainName, DayOfWeek[] OpenDays, int SundayIndex)> BookSchedules { get; } = new[]
     {
@@ -82,6 +82,19 @@ public static class GenshinKnowledgeGraph
         ("诤言", "昏识塔", MonThuSun, 1), ("巧思", "昏识塔", TueFriSun, 2), ("笃行", "昏识塔", WedSatSun, 3),
         ("公平", "苍白的遗荣", MonThuSun, 1), ("正义", "苍白的遗荣", TueFriSun, 2), ("秩序", "苍白的遗荣", WedSatSun, 3),
         ("角逐", "蕴火的幽墟", MonThuSun, 1), ("焚曜", "蕴火的幽墟", TueFriSun, 2), ("纷争", "蕴火的幽墟", WedSatSun, 3)
+    };
+
+    /// <summary>
+    /// 细粒度 18 种武器突破秘境材料的开放星期与秘境名映射（蒙德→纳塔全覆盖，含周日自选序号！）
+    /// </summary>
+    public static IReadOnlyList<(string MaterialBook, string DomainName, DayOfWeek[] OpenDays, int SundayIndex)> WeaponBookSchedules { get; } = new[]
+    {
+        ("高塔孤王", "塞西莉亚苗圃", MonThuSun, 1), ("凛风奔狼", "塞西莉亚苗圃", TueFriSun, 2), ("狮牙斗士", "塞西莉亚苗圃", WedSatSun, 3),
+        ("孤云寒林", "震雷连山密宫", MonThuSun, 1), ("雾海云间", "震雷连山密宫", TueFriSun, 2), ("漆黑陨铁", "震雷连山密宫", WedSatSun, 3),
+        ("远海夷地", "砂流之庭", MonThuSun, 1), ("鸣神御灵", "砂流之庭", TueFriSun, 2), ("今昔剧画", "砂流之庭", WedSatSun, 3),
+        ("谧林涓露", "有顶塔", MonThuSun, 1), ("绿洲花园", "有顶塔", TueFriSun, 2), ("烈日威权", "有顶塔", WedSatSun, 3),
+        ("悠古弦音", "深潮的余响", MonThuSun, 1), ("纯圣露滴", "深潮的余响", TueFriSun, 2), ("无垢之海", "深潮的余响", WedSatSun, 3),
+        ("贡祭炽心", "深古瞭望所", MonThuSun, 1), ("谵妄圣主", "深古瞭望所", TueFriSun, 2), ("神合秘烟", "深古瞭望所", WedSatSun, 3)
     };
 
     public static IReadOnlyList<BossCatalogEntry> Bosses { get; } = new List<BossCatalogEntry>
@@ -134,8 +147,8 @@ public static class GenshinKnowledgeGraph
         DateTime gameDay = (nowOverride ?? DateTime.Now).AddHours(-4);
         DayOfWeek dow = gameDay.DayOfWeek;
 
-        // 1. 先查细粒度天赋书名（能精确判断今日是否开放 + 周日自选序号！）
-        foreach (var b in BookSchedules)
+        // 1. 先查细粒度武器突破材料与天赋书名（精确判断今日是否开放 + 周日自选序号！）
+        foreach (var b in WeaponBookSchedules.Concat(BookSchedules))
         {
             if (q.Contains(b.MaterialBook, StringComparison.OrdinalIgnoreCase))
             {
@@ -228,7 +241,8 @@ public static class GenshinKnowledgeGraph
         DateTime gameDay = (nowOverride ?? DateTime.Now).AddHours(-4);
         DayOfWeek dow = gameDay.DayOfWeek;
         var openBooks = BookSchedules.Where(b => b.OpenDays.Contains(dow)).Select(b => b.MaterialBook).Distinct().ToList();
-        return $"{FormatDay(dow)}开放天赋书：{string.Join("、", openBooks)}";
+        var openWeapons = WeaponBookSchedules.Where(b => b.OpenDays.Contains(dow)).Select(b => b.MaterialBook).Distinct().ToList();
+        return $"{FormatDay(dow)}开放天赋书：{string.Join("、", openBooks)}\n{FormatDay(dow)}开放武器材料：{string.Join("、", openWeapons)}";
     }
 
     private static string FormatOpenDays(DayOfWeek[] days) => string.Join("/", days.Select(FormatDay));
