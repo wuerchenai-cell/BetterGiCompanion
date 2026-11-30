@@ -20,6 +20,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private readonly CommandOrchestrator _orchestrator;
     private readonly IAppUpdateService _updateService;
     private readonly Action _onAppearanceChanged;
+    private readonly Action<UpdateCheckResult>? _onUpdateChecked;
 
     [ObservableProperty] private string _bgiRootPath = string.Empty;
     [ObservableProperty] private bool _openStudioOnStartup;
@@ -32,7 +33,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _enableCooldownGuard;
     [ObservableProperty] private bool _enableNahidaBagSync;
     [ObservableProperty] private bool _autoCheckUpdateOnStartup = true;
-    [ObservableProperty] private string _currentVersionText = "v2.1.0";
+    [ObservableProperty] private string _currentVersionText = "v2.2.0";
     [ObservableProperty] private string _updateStatusText = "点击「立即检查更新」可确认是否有新版本";
     [ObservableProperty] private bool _hasUpdateDownload;
     [ObservableProperty] private string _updateReleaseUrl = string.Empty;
@@ -52,12 +53,14 @@ public sealed partial class SettingsViewModel : ObservableObject
         ISettingsStore settings,
         CommandOrchestrator orchestrator,
         IAppUpdateService updateService,
-        Action onAppearanceChanged)
+        Action onAppearanceChanged,
+        Action<UpdateCheckResult>? onUpdateChecked = null)
     {
         _settings = settings;
         _orchestrator = orchestrator;
         _updateService = updateService;
         _onAppearanceChanged = onAppearanceChanged;
+        _onUpdateChecked = onUpdateChecked;
         CurrentVersionText = $"v{_updateService.CurrentVersion}";
         LoadFromStore();
     }
@@ -153,6 +156,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         UpdateStatusText = "正在连接 GitHub Releases 检查最新版本...";
         var res = await _updateService.CheckForUpdateAsync(_settings.Current.UpdateRepoOwnerAndName);
         ApplyUpdateCheckResult(res);
+        _onUpdateChecked?.Invoke(res);
         Notify(res.StatusMessage);
     }
 

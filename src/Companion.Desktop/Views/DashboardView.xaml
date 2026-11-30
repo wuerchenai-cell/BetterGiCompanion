@@ -30,13 +30,23 @@
                     Background="#26EBC56E" BorderBrush="#77EBC56E" BorderThickness="1"
                     CornerRadius="10" Padding="14,11" Margin="0,0,0,12">
                 <DockPanel>
-                    <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="14,6" VerticalAlignment="Center"
-                               Command="{Binding OneClickAutoSetupCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Wrench20" FontSize="13" Margin="0,0,5,0" />
-                            <TextBlock Text="一键帮我配好" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ui:Button>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <ui:Button Visibility="{Binding NeedsPathingSync, Converter={StaticResource BoolToVis}}"
+                                   Appearance="Secondary" Padding="12,6" Margin="0,0,8,0"
+                                   Command="{Binding SyncOfficialScriptsCommand}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13" Foreground="#38BDF8" Margin="0,0,5,0" />
+                                <TextBlock Text="{Binding SyncScriptsBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ui:Button>
+                        <ui:Button Appearance="Primary" Padding="14,6" VerticalAlignment="Center"
+                                   Command="{Binding OneClickAutoSetupCommand}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="Wrench20" FontSize="13" Margin="0,0,5,0" />
+                                <TextBlock Text="一键帮我配好" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ui:Button>
+                    </StackPanel>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                         <TextBlock Text="检测到还有几项初始设置未完成" Foreground="#FEF08A" FontSize="13" FontWeight="SemiBold" />
                         <TextBlock Text="{Binding QuickSetupHint}" Foreground="#FDE68A" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />

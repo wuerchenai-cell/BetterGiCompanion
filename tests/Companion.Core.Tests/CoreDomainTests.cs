@@ -267,4 +267,41 @@ public sealed class CoreDomainTests
         var resumeSafe = IntentPipeline.Parse("继续刷", TestAliases, hasFreshPendingContext: true, hasPendingCooldownConfirm: true);
         Assert.Equal(IntentKind.Resume, resumeSafe.Primary.Kind);
     }
+
+    [Fact]
+    public void CharacterBuild_SnezhnayaAndNodKraiCharacters_AndUnlistedFallback()
+    {
+        // 1. 「养阿罗夏」「养 阿罗夏」「阿罗夏突破」精确匹配至冬角色阿罗夏 -> 植绒草 + 异种合成魔兽！
+        var r1 = IntentPipeline.Parse("养阿罗夏", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, r1.Primary.Kind);
+        Assert.Equal("阿罗夏", r1.Primary.Slots.FarmTargetQuery);
+
+        var r2 = IntentPipeline.Parse("养 阿罗夏", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, r2.Primary.Kind);
+        Assert.Equal("阿罗夏", r2.Primary.Slots.FarmTargetQuery);
+
+        var prof = CharacterMaterialCatalog.TryMatchCharacter("阿罗夏");
+        Assert.NotNull(prof);
+        Assert.Equal("植绒草", prof!.Specialty);
+        Assert.Equal("异种合成魔兽", prof.MonsterDrop);
+
+        // 2. 其他至冬/挪德卡莱新角色均准确收录且角色列表无重复条目
+        Assert.Equal("金蕨", CharacterMaterialCatalog.TryMatchCharacter("薇斯纳")?.Specialty);
+        Assert.Equal("析晶褶伞", CharacterMaterialCatalog.TryMatchCharacter("米提亚")?.Specialty);
+        Assert.Equal("霜仙花", CharacterMaterialCatalog.TryMatchCharacter("沃雅妮莎")?.Specialty);
+        Assert.Equal("月落银", CharacterMaterialCatalog.TryMatchCharacter("奈芙尔")?.Specialty);
+        Assert.Equal("冬凌草", CharacterMaterialCatalog.TryMatchCharacter("少女")?.Specialty);
+
+        var dupNames = CharacterMaterialCatalog.All
+            .GroupBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToList();
+        Assert.Empty(dupNames);
+
+        // 3. 未来未收录的新角色发「养 某某新角色」不再报 Unknown，而是进入 QueryCharacterBuild 给出友好指引！
+        var unlisted = IntentPipeline.Parse("养 冰之女皇", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, unlisted.Primary.Kind);
+        Assert.Equal("冰之女皇", unlisted.Primary.Slots.FarmTargetQuery);
+    }
 }

@@ -177,7 +177,11 @@ public partial class App : System.Windows.Application
                     if (upd.HasUpdate)
                     {
                         logger.Info("Update", $"检测到新版本 v{upd.LatestVersion} (当前 v{upd.CurrentVersion})");
-                        _ = Dispatcher.BeginInvoke(() => miniVm.ShowToast($"发现新版本 v{upd.LatestVersion}，打开主控台可前往下载！"));
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            miniVm.ApplyUpdateCheckResult(upd);
+                            miniVm.ShowToast($"发现新版本 v{upd.LatestVersion}！点浮窗「有新版」按钮可直接前往下载更新", 8);
+                        });
                     }
                 }
                 catch { }
@@ -197,6 +201,10 @@ public partial class App : System.Windows.Application
         services.AddSingleton<ITargetCatalogProvider, TargetCatalogProvider>();
         services.AddSingleton<ISchedulerEngineBridge>(sp => new SchedulerEngineBridge(
             dataDir,
+            sp.GetRequiredService<ITargetCatalogProvider>(),
+            sp.GetRequiredService<IAuditLogger>()));
+        services.AddSingleton<IScriptRepoSyncService>(sp => new ScriptRepoSyncService(
+            sp.GetRequiredService<ISchedulerEngineBridge>(),
             sp.GetRequiredService<ITargetCatalogProvider>(),
             sp.GetRequiredService<IAuditLogger>()));
         services.AddSingleton(sp => new BgiLogStreamReader(
@@ -248,6 +256,7 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<CommandOrchestrator>(),
             sp.GetRequiredService<HealthDiagnosticsService>(),
             sp.GetRequiredService<ISchedulerEngineBridge>(),
+            sp.GetRequiredService<IScriptRepoSyncService>(),
             sp.GetRequiredService<IAuditLogger>(),
             bgiRootResolver(sp),
             tabIdx => OpenStudioWindow(tabIdx)));
@@ -255,6 +264,7 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<CommandOrchestrator>(),
             sp.GetRequiredService<ITargetCatalogProvider>(),
             sp.GetRequiredService<ISchedulerEngineBridge>(),
+            sp.GetRequiredService<IScriptRepoSyncService>(),
             sp.GetRequiredService<ISettingsStore>(),
             bgiRootResolver(sp)));
         services.AddSingleton<AccountsViewModel>();
@@ -263,6 +273,7 @@ public partial class App : System.Windows.Application
             sp.GetRequiredService<HealthDiagnosticsService>(),
             sp.GetRequiredService<CommandOrchestrator>(),
             sp.GetRequiredService<ISchedulerEngineBridge>(),
+            sp.GetRequiredService<IScriptRepoSyncService>(),
             sp.GetRequiredService<ISettingsStore>(),
             sp.GetRequiredService<IAuditLogger>(),
             bgiRootResolver(sp)));
@@ -274,6 +285,12 @@ public partial class App : System.Windows.Application
             {
                 sp.GetRequiredService<MiniHudViewModel>().SyncSettingsToUi();
                 _miniHud?.ApplySettingsNow();
+            },
+            upd =>
+            {
+                sp.GetRequiredService<MiniHudViewModel>().ApplyUpdateCheckResult(upd);
+                if (_studioWindow?.DataContext is ShellViewModel sh)
+                    sh.ApplyUpdateCheckResult(upd, silentIfUpToDate: false);
             }));
         services.AddSingleton(sp => new ShellViewModel(
             sp.GetRequiredService<CommandOrchestrator>(),

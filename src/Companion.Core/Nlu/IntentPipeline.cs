@@ -219,6 +219,21 @@ public static partial class IntentPipeline
                 intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, "CharacterBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
+            // 即使未来遇到尚未录入的新角色，发送「养 xxx / xxx 突破」也不再装糊涂回「没听懂」，而是明确交由角色培养处理器给出友好提示！
+            string fallbackChar = text
+                .Replace("培养", "").Replace("突破材料", "").Replace("突破", "")
+                .Replace("要啥材料", "").Replace("用啥材料", "").Replace("材料", "");
+            if (fallbackChar.StartsWith("我要养", StringComparison.Ordinal)) fallbackChar = fallbackChar[3..];
+            else if (fallbackChar.StartsWith("想养", StringComparison.Ordinal) || fallbackChar.StartsWith("帮我养", StringComparison.Ordinal))
+                fallbackChar = fallbackChar.StartsWith("帮我养") ? fallbackChar[3..] : fallbackChar[2..];
+            else if (fallbackChar.StartsWith("养", StringComparison.Ordinal)) fallbackChar = fallbackChar[1..];
+            fallbackChar = fallbackChar.Trim();
+            if (fallbackChar.Length >= 2 && fallbackChar.Length <= 8)
+            {
+                slots.FarmTargetQuery = fallbackChar;
+                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.85, "CharacterBuildUnlisted", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
         }
 
         // 守卫 9：背包查数

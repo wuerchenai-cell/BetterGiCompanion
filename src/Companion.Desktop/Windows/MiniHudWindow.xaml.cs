@@ -8,6 +8,7 @@ using System.Windows.Threading;
 using Companion.Automation.Windows;
 using Companion.Core.Contracts;
 using Companion.Desktop.ViewModels;
+using Microsoft.Win32;
 
 namespace Companion.Desktop.Windows;
 
@@ -47,10 +48,12 @@ public partial class MiniHudWindow : Window
         _settings = settings;
 
         _followTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-        _followTimer.Tick += (_, _) => OnFollowTick();
+        _followTimer.Tick += (_, _) => SafeFollowTick();
 
         SourceInitialized += OnSourceInitialized;
         SizeChanged += OnWindowSizeChanged;
+        SystemEvents.DisplaySettingsChanged += OnSystemDisplayOrPowerChanged;
+        SystemEvents.PowerModeChanged += OnSystemPowerModeChanged;
         _vm.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(MiniHudViewModel.IsExpanded) && _vm.IsExpanded)
@@ -62,22 +65,54 @@ public partial class MiniHudWindow : Window
         {
             PositionDesktopCornerOrb();
             _followTimer.Start();
-            OnFollowTick();
+            SafeFollowTick();
         };
         Closed += (_, _) =>
         {
             _followTimer.Stop();
+            SystemEvents.DisplaySettingsChanged -= OnSystemDisplayOrPowerChanged;
+            SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
             if (_hotkeyRegistered && _hwnd != IntPtr.Zero)
                 WindowOverlayHelper.UnregisterGlobalToggleHotkey(_hwnd);
             _hwndSource?.RemoveHook(WndProc);
         };
     }
 
+    private void OnSystemDisplayOrPowerChanged(object? sender, EventArgs e)
+    {
+        Dispatcher.BeginInvoke(SafeFollowTick);
+    }
+
+    private void OnSystemPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Resume)
+        {
+            Dispatcher.BeginInvoke(SafeFollowTick);
+        }
+    }
+
+    private void SafeFollowTick()
+    {
+        try
+        {
+            OnFollowTick();
+        }
+        catch
+        {
+            // 长期运行防抖：单次 Win32/DPI/锁屏唤醒瞬时异常绝不中断 220ms 跟随定时器！
+        }
+    }
+
     public void RevealFromTrayOrHotkey()
     {
         _manuallyHidden = false;
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         if (!IsVisible) Show();
-        OnFollowTick();
+        SafeFollowTick();
+        if (_hwnd != IntPtr.Zero)
+        {
+            WindowOverlayHelper.SyncZOrderAboveTarget(_hwnd, _latestTarget.IsFound ? _latestTarget.MainHwnd : IntPtr.Zero, forceTopmostForMiniOrb: true);
+        }
     }
 
     public void ToggleVisibilityByUser()
@@ -185,18 +220,26 @@ public partial class MiniHudWindow : Window
     {
         if (_isDragging || _manuallyHidden || _hwnd == IntPtr.Zero) return;
 
+        // 长期运行自愈：若窗口被系统命令意外最小化或透明度归零，自动拉回正常态！
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        if (Opacity < 0.95) Opacity = 1.0;
+
         var s = _settings.Current;
         var target = WindowOverlayHelper.DetectTargetWindow(_hwnd, includeBgiMainWindow: !s.OnlyLockGameWindow);
         _latestTarget = target;
 
-        // 情况 A：游戏/桌面分身窗口可见且未被其他软件盖住 -> 态 2：贴在游戏画面用户自定义相对位置，Z 序同级寄生！
+        // 情况 A：游戏/桌面分身窗口可见且未被其他软件盖住 -> 态 2：贴在游戏画面用户自定义相对位置，稳稳浮在游戏上方！
         if (target.IsFound && target.ShouldBeVisible)
         {
             _userExpandedWithoutGame = false;
             _vm.EnterMiniOrbMode(false);
             if (!IsVisible) Show();
             if (s.AttachToTarget) AlignToGameTarget(target);
-            else if (s.FreeLeftDip >= 0 && s.FreeTopDip >= 0) { Left = s.FreeLeftDip; Top = s.FreeTopDip; }
+            else if (double.IsFinite(s.FreeLeftDip) && double.IsFinite(s.FreeTopDip) && s.FreeLeftDip >= 0 && s.FreeTopDip >= 0)
+            {
+                Left = s.FreeLeftDip;
+                Top = s.FreeTopDip;
+            }
             WindowOverlayHelper.SyncZOrderAboveTarget(_hwnd, target.MainHwnd, forceTopmostForMiniOrb: false);
             return;
         }
@@ -254,8 +297,8 @@ public partial class MiniHudWindow : Window
         double newLeft = Math.Clamp(targetLeftDip, minX, Math.Max(minX, maxX));
         double newTop = Math.Clamp(targetBottomDip - h, minY, Math.Max(minY, maxY));
 
-        if (Math.Abs(Left - newLeft) > 0.6) Left = newLeft;
-        if (Math.Abs(Top - newTop) > 0.6) Top = newTop;
+        if (double.IsFinite(newLeft) && (!double.IsFinite(Left) || Math.Abs(Left - newLeft) > 0.6)) Left = newLeft;
+        if (double.IsFinite(newTop) && (!double.IsFinite(Top) || Math.Abs(Top - newTop) > 0.6)) Top = newTop;
     }
 
     private void PositionDesktopCornerOrb()
@@ -265,8 +308,8 @@ public partial class MiniHudWindow : Window
         double h = ActualHeight > 1 ? ActualHeight : 30;
         var s = _settings.Current;
 
-        double targetLeft = s.MiniOrbLeftDip >= 0 ? s.MiniOrbLeftDip : (wa.Left + 18);
-        double targetTop = s.MiniOrbTopDip >= 0 ? s.MiniOrbTopDip : (wa.Bottom - h - 18);
+        double targetLeft = (double.IsFinite(s.MiniOrbLeftDip) && s.MiniOrbLeftDip >= 0) ? s.MiniOrbLeftDip : (wa.Left + 18);
+        double targetTop = (double.IsFinite(s.MiniOrbTopDip) && s.MiniOrbTopDip >= 0) ? s.MiniOrbTopDip : (wa.Bottom - h - 18);
 
         // 支持多屏自由放置迷你悬浮球（按 VirtualScreen 钳制，不硬拉回主屏！）
         double minX = SystemParameters.VirtualScreenLeft + 4;
@@ -276,8 +319,8 @@ public partial class MiniHudWindow : Window
 
         double clampedL = Math.Clamp(targetLeft, minX, Math.Max(minX, maxX));
         double clampedT = Math.Clamp(targetTop, minY, Math.Max(minY, maxY));
-        if (Math.Abs(Left - clampedL) > 0.6) Left = clampedL;
-        if (Math.Abs(Top - clampedT) > 0.6) Top = clampedT;
+        if (double.IsFinite(clampedL) && (!double.IsFinite(Left) || Math.Abs(Left - clampedL) > 0.6)) Left = clampedL;
+        if (double.IsFinite(clampedT) && (!double.IsFinite(Top) || Math.Abs(Top - clampedT) > 0.6)) Top = clampedT;
     }
 
     // ==================== GetCursorPos + CaptureMouse 全状态丝滑无焦点拖拽（彻底修复拖不动！） ====================

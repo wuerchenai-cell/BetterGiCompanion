@@ -22,6 +22,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private readonly CommandOrchestrator _orchestrator;
     private readonly ITargetCatalogProvider _catalog;
     private readonly ISchedulerEngineBridge _bridge;
+    private readonly IScriptRepoSyncService _scriptSync;
     private readonly ISettingsStore _settings;
     private readonly Func<string> _bgiRootResolver;
 
@@ -44,6 +45,12 @@ public sealed partial class SchedulerViewModel : ObservableObject
     [ObservableProperty] private string _targetMiningHint = string.Empty;
     [ObservableProperty] private bool _hasTargetMiningHint;
 
+    // 软件自带脚本 & 官方路线库一键装齐状态
+    [ObservableProperty] private bool _needsScriptRepoSync;
+    [ObservableProperty] private bool _isSyncingScriptRepo;
+    [ObservableProperty] private string _syncScriptRepoBtnText = "一键下载/更新脚本库";
+    [ObservableProperty] private string _scriptRepoStatusBadge = string.Empty;
+
     // 当前账号专属队伍与草神偏好（严格按号隔离 + 醒目展示已生效状态！）
     private string _boundAccountKey = string.Empty;
     [ObservableProperty] private string _currentAccountPrefTitle = "正在配置：当前账号";
@@ -65,12 +72,14 @@ public sealed partial class SchedulerViewModel : ObservableObject
         CommandOrchestrator orchestrator,
         ITargetCatalogProvider catalog,
         ISchedulerEngineBridge bridge,
+        IScriptRepoSyncService scriptSync,
         ISettingsStore settings,
         Func<string> bgiRootResolver)
     {
         _orchestrator = orchestrator;
         _catalog = catalog;
         _bridge = bridge;
+        _scriptSync = scriptSync;
         _settings = settings;
         _bgiRootResolver = bgiRootResolver;
     }
@@ -127,6 +136,13 @@ public sealed partial class SchedulerViewModel : ObservableObject
             _planLoadedOnce = true;
             LoadSavedPlanIfPresent();
         }
+
+        var lib = _scriptSync.InspectLibraryStatus(bgiRoot);
+        NeedsScriptRepoSync = lib.NeedsPathingSync;
+        ScriptRepoStatusBadge = lib.NeedsPathingSync
+            ? $"当前仅 {lib.AutoPathingCount} 条地图路线（点右侧按钮即可一键自动下载官方全套路线与脚本）"
+            : $"脚本库就绪：{lib.AutoPathingCount} 条地图路线 · {lib.AutoFightCount} 套战斗策略（含自带通用脚本）";
+
         SyncCurrentAccountPreference(force: true);
     }
 
@@ -372,10 +388,31 @@ public sealed partial class SchedulerViewModel : ObservableObject
                 }
             }
         }
-        if (stages.Count == 0) { Notify($"未能解析预设「{preset.Title}」的可用路线，请确认 BetterGI 仓库已更新。"); return; }
+        if (stages.Count == 0) { Notify($"还没找到「{preset.Title}」所需的地图路线，点本页右上角「一键下载/更新脚本库」就能自动装齐！"); return; }
 
         var res = await _orchestrator.DispatchFarmPlanAsync(new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = true, Stages = stages });
         Notify(res.Message);
+    }
+
+    [RelayCommand]
+    private async Task SyncOfficialScriptRepoAsync()
+    {
+        if (IsSyncingScriptRepo) return;
+        string bgiRoot = _bgiRootResolver();
+        IsSyncingScriptRepo = true;
+        SyncScriptRepoBtnText = "正在同步...";
+        try
+        {
+            var progress = new Progress<string>(msg => Notify(msg));
+            var res = await _scriptSync.SyncOfficialRepositoryAsync(bgiRoot, progress);
+            Notify(res.Message);
+            if (res.Ok) RefreshCatalogAndStrategies(force: true);
+        }
+        finally
+        {
+            IsSyncingScriptRepo = false;
+            SyncScriptRepoBtnText = "一键下载/更新脚本库";
+        }
     }
 
     [RelayCommand]

@@ -44,6 +44,39 @@ public sealed record UpdateCheckResult(
     string StatusMessage);
 
 /// <summary>
+/// 本地自带脚本与官方地图路线库现状快照
+/// </summary>
+public sealed record ScriptLibraryStatus(
+    int AutoPathingCount,
+    int AutoFightCount,
+    int JsScriptCount,
+    bool HasBundledScheduler,
+    bool HasBundledCombatScripts)
+{
+    public bool NeedsPathingSync => AutoPathingCount < 20;
+}
+
+/// <summary>
+/// 一键同步官方脚本与地图路线库结果
+/// </summary>
+public sealed record ScriptRepoSyncResult(
+    bool Ok,
+    int PathingFilesSynced,
+    int CombatFilesSynced,
+    int JsFilesSynced,
+    string SourceName,
+    string Message);
+
+/// <summary>
+/// 官方脚本与地图路线库一键检测/下载同步服务（解决新用户不知道去哪找脚本和路线的痛点）
+/// </summary>
+public interface IScriptRepoSyncService
+{
+    ScriptLibraryStatus InspectLibraryStatus(string bgiRoot);
+    Task<ScriptRepoSyncResult> SyncOfficialRepositoryAsync(string bgiRoot, IProgress<string>? progress = null, CancellationToken ct = default);
+}
+
+/// <summary>
 /// 启动版本自动检查服务端口（仅访问公开 GitHub Releases API，绝不上传任何个人数据）
 /// </summary>
 public interface IAppUpdateService

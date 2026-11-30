@@ -25,6 +25,12 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
 {
     public const string JsFolderName = "HudTimeScheduler";
     public const int CurrentEngineVersion = 8;
+    public static readonly string[] BundledAutoFightFiles =
+    {
+        "通用全角色循环(伴随内置).txt",
+        "通用草神采集护航(伴随内置).txt",
+        "通用挖矿护盾队(伴随内置).txt"
+    };
     public string ScriptGroupName => "定时分段排班";
 
     private readonly string _dataDirectory;
@@ -69,13 +75,46 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             EnsureFileIfMissing(Path.Combine(jsDir, "triggers_pref.json"), "[\"AutoPick\"]");
 
             EnsureSchedulerScriptGroup(bgiRoot);
-            return OperationResult.Success("调度引擎与配置组已就绪");
+            int deployedCombat = DeployBundledAutoFightScripts(bgiRoot, forceOverwriteScript);
+            string extra = deployedCombat > 0 ? $"，并已自动安装 {deployedCombat} 套软件自带通用战斗脚本" : string.Empty;
+            return OperationResult.Success($"调度引擎、内置脚本与配置组已就绪{extra}");
         }
         catch (Exception ex)
         {
             _logger.Error("SchedulerBridge", $"部署调度引擎失败：{ex.Message}");
             return OperationResult.Fail($"部署调度引擎失败：{ex.Message}", "BRIDGE_DEPLOY_ERR");
         }
+    }
+
+    /// <summary>
+    /// 释放软件自带的通用 AutoFight 战斗策略包到 BetterGI/User/AutoFight（不覆盖用户已有自定义文件，除非强制重置）
+    /// </summary>
+    public int DeployBundledAutoFightScripts(string bgiRoot, bool forceOverwrite = false)
+    {
+        int deployed = 0;
+        try
+        {
+            string combatDir = Path.Combine(bgiRoot, "User", "AutoFight");
+            Directory.CreateDirectory(combatDir);
+            foreach (string fileName in BundledAutoFightFiles)
+            {
+                string targetPath = Path.Combine(combatDir, fileName);
+                if (!forceOverwrite && File.Exists(targetPath)) continue;
+                string content = ReadEmbeddedText($"Companion.BundledAssets.AutoFight.{fileName}");
+                AtomicFileStore.WriteAllTextAtomic(targetPath, content);
+                deployed++;
+            }
+            if (deployed > 0)
+            {
+                _catalog.InvalidateCache();
+                _logger.Info("SchedulerBridge", $"已释放 {deployed} 套软件自带通用战斗策略至 User/AutoFight");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("SchedulerBridge", $"释放内置战斗策略时跳过部分文件：{ex.Message}");
+        }
+        return deployed;
     }
 
     public OperationResult<bool> SaveAndDeployPlan(string bgiRoot, FarmPlan plan, Dictionary<string, object>? startupAction = null)

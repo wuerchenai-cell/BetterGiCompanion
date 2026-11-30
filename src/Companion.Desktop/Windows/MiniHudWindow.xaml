@@ -259,6 +259,34 @@
                         </StackPanel>
                     </DockPanel>
 
+                    <!-- 1.5 常驻版本更新提醒横幅（发现 GitHub 新版本时常驻展示，一键直达下载页） -->
+                    <Border Visibility="{Binding HasUpdateAvailable, Converter={StaticResource BoolToVis}}"
+                            Background="#28EBC56E" BorderBrush="#88EBC56E" BorderThickness="1"
+                            CornerRadius="9" Padding="10,7" Margin="0,0,0,8">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                <Button Style="{StaticResource HudPillBtn}" Height="23" Padding="8,0" Margin="0,0,4,0"
+                                        Background="#44EBC56E" BorderBrush="#AAEBC56E" Foreground="#FEF9C3"
+                                        Command="{Binding OpenUpdateDownloadCommand}" ToolTip="在浏览器打开最新版下载页面">
+                                    <TextBlock Text="前往更新" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HudGhostBtn}" Height="22" Width="22" Padding="0"
+                                        Command="{Binding DismissUpdateNoticeCommand}" ToolTip="本次启动不再提示">
+                                    <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" Foreground="#FDE68A" />
+                                </Button>
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="12.5" Foreground="#FDE047" Margin="0,0,5,0" />
+                                    <TextBlock Text="{Binding UpdateBadgeText}" Foreground="#FEF08A" FontSize="11.5" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding UpdateDetailText}" Foreground="#FDE68A" FontSize="10.5"
+                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
                     <!-- 2. 一行核心高频操作：当前账号 + 换号 | 暂停/继续 + 停止 -->
                     <Border Background="#182030" BorderBrush="#27344A" BorderThickness="1" CornerRadius="9" Padding="10,7" Margin="0,0,0,8">
                         <DockPanel>
@@ -722,6 +750,18 @@
                                 </ui:SymbolIcon.Style>
                             </ui:SymbolIcon>
                             <TextBlock Text="{Binding CapsuleActionBtnText}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
+
+                    <Button Style="{StaticResource HudPillBtn}"
+                            Visibility="{Binding HasUpdateAvailable, Converter={StaticResource BoolToVis}}"
+                            Height="22" Padding="7,0" Margin="0,0,3,0"
+                            Background="#3AEBC56E" BorderBrush="#99EBC56E" Foreground="#FEF08A"
+                            Command="{Binding OpenUpdateDownloadCommand}"
+                            ToolTip="{Binding UpdateBadgeText}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="11" Foreground="#FDE047" Margin="0,0,3,0" />
+                            <TextBlock Text="有新版" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
 

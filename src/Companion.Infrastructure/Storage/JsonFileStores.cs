@@ -133,6 +133,12 @@ public sealed class JsonSettingsStore : ISettingsStore
                 {
                     loaded.AccountAliases ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.AccountPreferences ??= new Dictionary<string, AccountFarmPreference>(StringComparer.OrdinalIgnoreCase);
+                    // 自动将旧版本默认占位仓库地址迁移到正式开源仓库，确保老用户升级后也能正常收到新版本提醒
+                    if (string.IsNullOrWhiteSpace(loaded.UpdateRepoOwnerAndName) ||
+                        string.Equals(loaded.UpdateRepoOwnerAndName.Trim(), "BetterGiCompanion/BetterGiCompanion", StringComparison.OrdinalIgnoreCase))
+                    {
+                        loaded.UpdateRepoOwnerAndName = Companion.Infrastructure.Updates.GitHubReleaseUpdateService.DefaultRepo;
+                    }
                     return loaded;
                 }
             }

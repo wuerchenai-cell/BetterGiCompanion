@@ -42,6 +42,13 @@
                                     <TextBlock Text="一键检查并自动修复" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding Diagnostics.SyncOfficialScriptsCommand}"
+                                       ToolTip="通过国内高速官方源自动下载并装齐 5000+ 地图采集路线、战斗策略与实用脚本">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13.5" Foreground="#38BDF8" Margin="0,0,5,0" />
+                                    <TextBlock Text="{Binding Diagnostics.SyncScriptsBtnText}" FontSize="12" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </ui:Button>
                             <ui:Button Appearance="Secondary" Padding="10,6" Command="{Binding Diagnostics.RunHealthCheckCommand}">
                                 <TextBlock Text="重新检查" FontSize="12" />
                             </ui:Button>

@@ -10,5 +10,8 @@
   <ItemGroup>
     <EmbeddedResource Include="SchedulerEngine\main.js" LogicalName="Companion.SchedulerEngine.main.js" />
     <EmbeddedResource Include="SchedulerEngine\manifest.json" LogicalName="Companion.SchedulerEngine.manifest.json" />
+    <EmbeddedResource Include="BundledAssets\AutoFight\通用全角色循环(伴随内置).txt" LogicalName="Companion.BundledAssets.AutoFight.通用全角色循环(伴随内置).txt" />
+    <EmbeddedResource Include="BundledAssets\AutoFight\通用草神采集护航(伴随内置).txt" LogicalName="Companion.BundledAssets.AutoFight.通用草神采集护航(伴随内置).txt" />
+    <EmbeddedResource Include="BundledAssets\AutoFight\通用挖矿护盾队(伴随内置).txt" LogicalName="Companion.BundledAssets.AutoFight.通用挖矿护盾队(伴随内置).txt" />
   </ItemGroup>
 </Project>

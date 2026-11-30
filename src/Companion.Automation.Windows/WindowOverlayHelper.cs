@@ -125,13 +125,13 @@ public static class WindowOverlayHelper
     }
 
     /// <summary>
-    /// 黄金级 Z 序同级紧贴寄生（吸收旧版核心体验）：
-    /// 游戏/分身在前面时，浮窗紧贴其正上方一层；当你切到聊天/浏览器盖住游戏时，自然被压在后面，绝不霸屏挡文字！
-    /// 当作为桌面角落迷你悬浮球（miniOrbTopmost=true）时，允许轻度置顶于屏幕底角供随时瞄一眼进度。
+    /// 黄金级 Z 序紧贴寄生（根治长期运行/最大化桌面分身下浮窗被压到背后的 Win32 GW_HWNDPREV 大坑！）：
+    /// 1. 当作为角落迷你悬浮球，或游戏/桌面分身正是当前前台窗口时，直接 HWND_TOPMOST 置顶（配 WS_EX_NOACTIVATE 绝不抢焦点），100% 不被最大化游戏或 RDP 画布盖住！
+    /// 2. 当游戏可见但非前台（如分屏并排）时，跳过所有 Topmost 与不可见幽灵窗，精准插在游戏正上方第一个同层可见窗之后，绝不遮挡旁边的浏览器/聊天窗！
     /// </summary>
     public static void SyncZOrderAboveTarget(IntPtr selfHwnd, IntPtr targetHwnd, bool forceTopmostForMiniOrb = false)
     {
-        if (selfHwnd == IntPtr.Zero) return;
+        if (selfHwnd == IntPtr.Zero || !IsWindow(selfHwnd)) return;
 
         if (forceTopmostForMiniOrb)
         {
@@ -150,17 +150,43 @@ public static class WindowOverlayHelper
         }
 
         bool targetIsTopmost = (GetWindowLongPtr(targetHwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
-        bool selfIsTopmost = (GetWindowLongPtr(selfHwnd, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
-        if (targetIsTopmost != selfIsTopmost)
+        IntPtr fg = GetForegroundWindow();
+        bool targetIsForeground = fg == targetHwnd ||
+                                  fg == selfHwnd ||
+                                  IsWindowBelongsToProcess(fg, "BetterGI") ||
+                                  IsWindowBelongsToProcess(fg, "YuanShen") ||
+                                  IsWindowBelongsToProcess(fg, "GenshinImpact");
+
+        // 游戏/桌面分身正处于前台（或本身置顶）时直接 Topmost，彻底杜绝全屏/最大化 RDP 画布重绘把浮窗压到底下看不见！
+        if (targetIsTopmost || targetIsForeground)
         {
-            SetWindowPos(selfHwnd, targetIsTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(selfHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            return;
         }
 
-        IntPtr prev = GetWindow(targetHwnd, GW_HWNDPREV);
-        if (prev == selfHwnd) return;
+        long curSelfEx = GetWindowLongPtr(selfHwnd, GWL_EXSTYLE).ToInt64();
+        if ((curSelfEx & WS_EX_TOPMOST) != 0)
+        {
+            SetWindowPos(selfHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
 
-        IntPtr insertAfter = prev == IntPtr.Zero ? (targetIsTopmost ? HWND_TOPMOST : HWND_TOP) : prev;
-        SetWindowPos(selfHwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // 向上遍历跳过所有 Topmost 窗口与不可见幽灵窗，找到真正同层的上一个非 Topmost 可见窗！
+        IntPtr prev = GetWindow(targetHwnd, GW_HWNDPREV);
+        IntPtr safeInsertAfter = HWND_TOP;
+        int guard = 0;
+        while (prev != IntPtr.Zero && guard++ < 64)
+        {
+            if (prev == selfHwnd) return; // 已紧贴在目标正上方，无需重复抖动
+            bool prevIsTopmost = (GetWindowLongPtr(prev, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
+            if (!prevIsTopmost && IsWindowVisible(prev))
+            {
+                safeInsertAfter = prev;
+                break;
+            }
+            prev = GetWindow(prev, GW_HWNDPREV);
+        }
+
+        SetWindowPos(selfHwnd, safeInsertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     public static void RestoreAndFocusTargetWindow(IntPtr targetHwnd)
@@ -201,9 +227,13 @@ public static class WindowOverlayHelper
     /// </summary>
     public static OverlayTargetInfo DetectTargetWindow(IntPtr selfHwnd, bool includeBgiMainWindow)
     {
-        // 1. 仅当桌面分身子会话真实活跃时，才锁定「BetterGI 桌面分身」的实际 RDP 游戏视频画布区
+        // 1. 锁定「BetterGI 桌面分身」的实际 RDP 游戏视频画布区：
+        // 只要子会话活跃，或桌面分身窗口内真实存在可见的大面积 RDP 子画布控件（排除“桌面分身尚未启动”空壳黑屏窗！），即稳定吸附！
         bool hasActiveChild = ChildSessionLauncher.TryGetActiveChildSessionId(false, out _);
-        IntPtr clone = hasActiveChild ? FindDesktopCloneWindow() : IntPtr.Zero;
+        IntPtr cloneCand = FindDesktopCloneWindow();
+        IntPtr clone = (cloneCand != IntPtr.Zero && (hasActiveChild || HasVisibleRdpCanvasChild(cloneCand)))
+            ? cloneCand
+            : IntPtr.Zero;
         if (clone != IntPtr.Zero)
         {
             bool iconic = IsIconic(clone);
@@ -295,6 +325,26 @@ public static class WindowOverlayHelper
         }
 
         return new OverlayTargetInfo { IsFound = false, ShouldBeVisible = false };
+    }
+
+    private static bool HasVisibleRdpCanvasChild(IntPtr cloneHwnd)
+    {
+        if (cloneHwnd == IntPtr.Zero || IsIconic(cloneHwnd)) return false;
+        if (!TryGetClientScreenRect(cloneHwnd, out var clientRect) || clientRect.Width < 300 || clientRect.Height < 200)
+            return false;
+
+        bool found = false;
+        EnumChildWindows(cloneHwnd, (child, _) =>
+        {
+            if (!IsWindowVisible(child) || !GetWindowRect(child, out var r)) return true;
+            if (r.Width >= clientRect.Width * 0.65 && r.Height >= clientRect.Height * 0.65)
+            {
+                found = true;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found;
     }
 
     private static RECT FindBestRdpChildRect(IntPtr cloneHwnd, RECT clientFallback)

@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Companion.Application.Diagnostics;
@@ -23,6 +24,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     private readonly HealthDiagnosticsService _diagnostics;
     private readonly CommandOrchestrator _orchestrator;
     private readonly ISchedulerEngineBridge _bridge;
+    private readonly IScriptRepoSyncService _scriptSync;
     private readonly ISettingsStore _settings;
     private readonly IAuditLogger _logger;
     private readonly Func<string> _bgiRootResolver;
@@ -32,6 +34,8 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     [ObservableProperty] private string _healthHeadline = "尚未运行体检";
     [ObservableProperty] private string _feedbackMessage = string.Empty;
     [ObservableProperty] private bool _hasFeedback;
+    [ObservableProperty] private bool _isSyncingScripts;
+    [ObservableProperty] private string _syncScriptsBtnText = "一键下载/更新脚本库";
 
     public IReadOnlyList<string> LevelFilters { get; } = new[] { "全部", "INFO", "WARN", "ERR" };
     public ObservableCollection<HealthCheckItem> HealthItems { get; } = new();
@@ -41,6 +45,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         HealthDiagnosticsService diagnostics,
         CommandOrchestrator orchestrator,
         ISchedulerEngineBridge bridge,
+        IScriptRepoSyncService scriptSync,
         ISettingsStore settings,
         IAuditLogger logger,
         Func<string> bgiRootResolver)
@@ -48,6 +53,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         _diagnostics = diagnostics;
         _orchestrator = orchestrator;
         _bridge = bridge;
+        _scriptSync = scriptSync;
         _settings = settings;
         _logger = logger;
         _bgiRootResolver = bgiRootResolver;
@@ -129,6 +135,26 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         var r = _bridge.EnsureEngineDeployed(_bgiRootResolver(), forceOverwriteScript: true);
         Notify(r.Message);
         RunHealthCheck();
+    }
+
+    [RelayCommand]
+    private async Task SyncOfficialScriptsAsync()
+    {
+        if (IsSyncingScripts) return;
+        IsSyncingScripts = true;
+        SyncScriptsBtnText = "正在下载同步...";
+        try
+        {
+            var progress = new Progress<string>(msg => Notify(msg));
+            var res = await _scriptSync.SyncOfficialRepositoryAsync(_bgiRootResolver(), progress);
+            Notify(res.Message);
+            RunHealthCheck();
+        }
+        finally
+        {
+            IsSyncingScripts = false;
+            SyncScriptsBtnText = "一键下载/更新脚本库";
+        }
     }
 
     [RelayCommand]

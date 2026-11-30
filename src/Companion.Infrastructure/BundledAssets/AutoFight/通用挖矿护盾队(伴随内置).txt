@@ -1,0 +1,22 @@
+// BetterGI Companion 内置挖矿护盾队战斗策略（开箱自带）
+// 说明：适配含钟离/大剑角色的挖矿队伍，遇到矿点附近守卫怪时快速套盾清场。
+
+钟离 e(hold),wait(0.3),q,wait(0.2)
+诺艾尔 e,q,attack(1.8)
+班尼特 q,e,wait(0.2)
+芙宁娜 e,q,wait(0.2)
+夜兰 e,q,wait(0.2)
+行秋 q,e,wait(0.2)
+香菱 q,e,wait(0.2)
+莉奈娅 e,q,attack(1.8)
+玛薇卡 e,q,charge(2.4)
+娜维娅 q,e,attack(1.8),e
+荒泷一斗 e,q,attack(2.2)
+迪卢克 e,attack(0.4),e,attack(0.4),e,q
+迪希雅 e,q,attack(1.8)
+优菈 e,q,attack(2.2)
+雷泽 e,q,attack(2.2)
+嘉明 q,e,attack(1.8)
+早柚 e,q,attack(1.2)
+凝光 e,q,attack(1.5)
+基尼奇 e,attack(2.0),q

@@ -99,9 +99,10 @@ public static class CharacterMaterialCatalog
         new("艾梅莉埃", new[] { "调香师" }, "湖光铃兰", "发条机关", "枫丹"),
         new("夏沃蕾", Array.Empty<string>(), "柔灯铃", "发条机关", "枫丹"),
         new("夏洛蒂", Array.Empty<string>(), "苍晶螺", "发条机关", "枫丹"),
-        new("嘉明", Array.Empty<string>(), "星螺", "史莱姆", "璃月"),
         new("琳妮特", Array.Empty<string>(), "柔灯铃", "发条机关", "枫丹"),
         new("爱可菲", Array.Empty<string>(), "苍晶螺", "发条机关", "枫丹"),
+        new("塔利雅", Array.Empty<string>(), "嘟嘟莲", "丘丘人射手", "蒙德"),
+        new("法尔伽", new[] { "大团长" }, "钩钩果", "巡陆艇", "蒙德"),
         // 纳塔
         new("玛薇卡", new[] { "火神", "大姐头" }, "枯叶紫英", "部族龙形武士", "纳塔"),
         new("茜特菈莉", new[] { "奶奶", "黑曜石奶奶" }, "青蜜莓", "纳塔龙众", "纳塔"),
@@ -116,12 +117,22 @@ public static class CharacterMaterialCatalog
         new("伊法", Array.Empty<string>(), "肉龙掌", "纳塔龙众", "纳塔"),
         // 挪德卡莱 / 至冬
         new("丝柯克", new[] { "师父" }, "云岩裂叶", "发条机关", "纳塔"),
-        new("伊涅芙", Array.Empty<string>(), "月落银", "巡陆艇", "挪德卡莱"),
+        new("伊涅芙", Array.Empty<string>(), "月落银", "部族龙形武士", "挪德卡莱"),
         new("菈乌玛", Array.Empty<string>(), "月落银", "愚人众特辖队", "挪德卡莱"),
-        new("菲林斯", Array.Empty<string>(), "霜盏花", "愚人众特辖队", "挪德卡莱"),
-        new("爱诺", Array.Empty<string>(), "便携轴承", "巡陆艇", "挪德卡莱"),
-        new("莉奈娅", Array.Empty<string>(), "冬凌草", "巡陆艇", "挪德卡莱"),
-        new("木偶", Array.Empty<string>(), "植绒草", "愚人众特辖队", "至冬")
+        new("菲林斯", new[] { "弗林斯" }, "霜盏花", "巡陆艇", "挪德卡莱"),
+        new("爱诺", new[] { "艾诺" }, "便携轴承", "巡陆艇", "挪德卡莱"),
+        new("奈芙尔", Array.Empty<string>(), "月落银", "愚人众特辖队", "挪德卡莱"),
+        new("雅珂达", Array.Empty<string>(), "便携轴承", "巡陆艇", "挪德卡莱"),
+        new("哥伦比娅", new[] { "少女" }, "冬凌草", "史莱姆", "挪德卡莱"),
+        new("莉奈娅", Array.Empty<string>(), "空羽蛾", "愚人众特辖队", "蒙德"),
+        new("尼可", Array.Empty<string>(), "凝月泪滴", "愚人众特辖队", "挪德卡莱"),
+        new("叶洛亚", Array.Empty<string>(), "凝月泪滴", "愚人众特辖队", "挪德卡莱"),
+        new("木偶", new[] { "桑多涅" }, "植绒草", "巡陆艇", "至冬"),
+        new("阿罗夏", new[] { "Alyosha", "阿洛夏" }, "植绒草", "异种合成魔兽", "至冬"),
+        new("薇斯纳", new[] { "Vesna" }, "金蕨", "异种合成魔兽", "至冬"),
+        new("奥黛塔", new[] { "Odette" }, "霜仙花", "异种合成魔兽", "至冬"),
+        new("米提亚", new[] { "Mitya" }, "析晶褶伞", "异种合成魔兽", "至冬"),
+        new("沃雅妮莎", new[] { "Vodyanitsa" }, "霜仙花", "异种合成魔兽", "至冬")
     };
 
     private static readonly string[] BuildContextWords =

@@ -554,7 +554,7 @@ public sealed class NaturalLanguageCommander
     private string HandleCharacterBuild(string bgiRoot, string charName)
     {
         var prof = CharacterMaterialCatalog.TryMatchCharacter(charName, allowLooseAlias: true);
-        if (prof == null) return $"暂未收录角色「{charName}」的突破数据。";
+        if (prof == null) return $"📘 暂未收录新角色「{charName}」的突破材料表，你可以直接发「刷 特产名」或「刷 怪物名」开刷（也欢迎在 GitHub 仓库提 issue 补充这位角色）。";
 
         var bundle = new List<TargetOption>();
         var (sp, _) = _catalog.ResolveTarget(bgiRoot, prof.Specialty);
@@ -745,12 +745,36 @@ public sealed class NaturalLanguageCommander
         return sb.ToString().TrimEnd();
     }
 
-    private static string BuildContextualMenu(SessionSnapshot s) =>
-        $"🎮 BetterGI Companion V2.1（当前：{s.PhaseDisplayName}）\n" +
-        "• 查进度/画面：「状态」「截屏」「战斗方案」「体检」\n" +
-        "• 刷素材/排班：「刷 慕风蘑菇」「插队 植绒草 30分钟」「自动秘境」「一条龙」\n" +
-        "• 控制与配队：「暂停」「继续」「停止」「换队 队伍名」「设置挖矿队 队伍名」「本号无草神」\n" +
-        "• 多号免密切：「换号」「切号 账号名 刷 植绒草」「空号待命」「换回我的号」";
+    internal static string BuildContextualMenu(SessionSnapshot s)
+    {
+        string accLabel = string.IsNullOrWhiteSpace(s.CurrentAccount.DisplayLabel) ? "默认账号" : s.CurrentAccount.DisplayLabel;
+        return $"📖 BetterGI Companion v2.2 全功能口令手册\n" +
+               $"当前：{s.PhaseDisplayName} · {accLabel}\n\n" +
+               "① 看状态与收获\n" +
+               "• 「状态」「截屏」「今天 慕风蘑菇 刷了几个」\n" +
+               "• 「战斗方案」「查配队」「体检」\n\n" +
+               "② 刷材料 · 限时限量 · 插队排队\n" +
+               "• 「刷 慕风蘑菇」「刷 水晶块 30分钟」「刷 晶蝶 50个」\n" +
+               "• 「插队 风车菊」（先刷完再自动续跑原任务）\n" +
+               "• 「排队 钩钩果」「跳过」「撤回」「列出 特产」\n\n" +
+               "③ 角色养成 · 反查用途 · 查背包\n" +
+               "• 「养 阿罗夏」（自动查特产+怪物一键连刷）\n" +
+               "• 「谁用 植绒草」「查背包 植绒草 慕风蘑菇」\n\n" +
+               "④ 自动切队与分号草神偏好（按号隔离）\n" +
+               "• 「换队 队伍名」「设置挖矿队 挖矿队」「设置打怪队 主力队」「设置采集队 草神队」\n" +
+               "• 「本号有草神」「本号无草神」「朋友没草神」\n\n" +
+               "⑤ 暂停控制 · 定时闹钟 · 刷完关机\n" +
+               "• 「暂停」「继续」「停止」「跑完停」\n" +
+               "• 「30分钟后暂停」「取消定时」\n" +
+               "• 「刷完关机」「刷完休眠」「取消关机」\n\n" +
+               "⑥ 多号免密与防顶号\n" +
+               "• 「账号」「换号」「切号 朋友 刷 植绒草」\n" +
+               "• 「我要上线」「空号待命」（关游戏防顶号）「换回我的号」\n\n" +
+               "⑦ 一条龙 · 独立任务 · 冷却防白跑\n" +
+               "• 「一条龙」「自动秘境」「自动伐木」「自动钓鱼」\n" +
+               "• 「冷却」「清冷却 慕风蘑菇」\n" +
+               "💡 不会记口令也没关系，直接说大白话也能听懂！";
+    }
 
     private string? TryHandleAccountPrefShortcut(string? rawMessage, SessionSnapshot state)
     {
@@ -839,7 +863,8 @@ public sealed class NaturalLanguageCommander
         new()
         {
             new() { new("📊 状态", "状态"), new("📸 截屏", "截屏"), new("⏸ 暂停", "暂停"), new("⏹ 停止", "停止") },
-            new() { new("🔄 换号", "换号"), new("🚪 空号待命", "空号待命"), new("🧊 冷却", "冷却"), new("🩺 体检", "体检") }
+            new() { new("🔄 换号", "换号"), new("🚪 空号待命", "空号待命"), new("📘 查配队", "查配队"), new("🧊 冷却", "冷却") },
+            new() { new("⚡ 一条龙", "一条龙"), new("🩺 体检", "体检"), new("📋 全部菜单", "菜单") }
         };
 
     private IReadOnlyList<string> CollectKnownAliases()

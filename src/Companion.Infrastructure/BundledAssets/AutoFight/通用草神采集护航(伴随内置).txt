@@ -1,0 +1,23 @@
+// BetterGI Companion 内置草神采集护航策略（开箱自带）
+// 说明：适配大世界采特产/跑图队伍，遇怪先开盾保命、草神挂草后队友快速清场，不拖延跑图节奏。
+
+钟离 e(hold),wait(0.25)
+茜特菈莉 e,q,wait(0.2)
+白术 e,q,wait(0.2)
+迪奥娜 e(hold),wait(0.2)
+莱依拉 e,wait(0.2)
+纳西妲 e,q,wait(0.2)
+芙宁娜 e,wait(0.2)
+夜兰 e,q,wait(0.2)
+行秋 e,q,wait(0.2)
+八重神子 e,e,e,wait(0.2)
+菲谢尔 e,wait(0.2)
+枫原万叶 e,attack(0.3),wait(0.2)
+久岐忍 e,wait(0.2)
+雷电将军 e,attack(1.5)
+玛薇卡 e,q,charge(2.0)
+那维莱特 e,charge(2.6)
+阿蕾奇诺 e,attack(2.2)
+流浪者 e,attack(2.2)
+恰斯卡 e,charge(2.0)
+纳西妲 attack(1.2)

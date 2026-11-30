@@ -377,11 +377,12 @@ public sealed class ApplicationIntegrationTests : IDisposable
         Assert.True(upd.Ok);
         Assert.Equal("妮露绽放队", catalog.InspectScriptGroupStrategies(_bgiRoot)[0].ConfiguredStrategyName);
 
-        // 2. 一键生成「武器经验魔矿一条龙」BetterGI 配置组
-        var orePreset = BuiltInWorkflowPresets.All.First(p => p.Id == "weapon_ore_forge");
-        var cr = bridge.CreatePresetScriptGroup(_bgiRoot, orePreset.Title, orePreset.NativeJsScripts!);
+        // 2. 兼容验证：当本机安装了第三方 JS 脚本时，CreatePresetScriptGroup 仍能生成原生配置组；同时内置预设已零第三方依赖
+        var orePreset = BuiltInWorkflowPresets.All.First(p => p.Id == "fast_ore_run");
+        Assert.False(orePreset.CreateNativeScriptGroup);
+        var cr = bridge.CreatePresetScriptGroup(_bgiRoot, "武器经验魔矿一条龙", new[] { "AbundantOre", "铁匠铺" });
         Assert.True(cr.Ok);
-        string groupJson = File.ReadAllText(Path.Combine(_bgiRoot, "User", "ScriptGroup", $"{orePreset.Title}.json"), Encoding.UTF8);
+        string groupJson = File.ReadAllText(Path.Combine(_bgiRoot, "User", "ScriptGroup", "武器经验魔矿一条龙.json"), Encoding.UTF8);
         Assert.Contains("AbundantOre", groupJson);
         Assert.Contains("铁匠铺", groupJson);
     }
@@ -451,7 +452,7 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var snap = monitor.PollOnce();
 
         var checks = diag.RunFullCheck(snap);
-        Assert.Equal(8, checks.Count);
+        Assert.Equal(9, checks.Count);
         Assert.True(checks.Count(c => c.IsHealthy) >= 7);
 
         var reply = await commander.ExecuteAsync("体检");
@@ -1219,5 +1220,89 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var res = await orch.DispatchFarmPlanAsync(plan);
         Assert.True(res.Ok);
         Assert.Equal(2, driver.RecordedCalls.Count(c => c.StartsWith("TRIGGER:Group:")));
+    }
+
+    // ==================== 事故 Y（v2.2.0：自带脚本包部署 + 官方仓库安全解压 + 全功能菜单 + 旧更新源自动迁移） ====================
+    [Fact]
+    public async Task IncidentY_BundledScripts_SafeRepoExtract_FullMenu_AndSettingsRepoMigration()
+    {
+        // 1. EnsureEngineDeployed 同步释放 V8 调度引擎 + 3 套自带通用 AutoFight 战斗策略，且不覆盖用户手工修改过的策略！
+        var logger = new StructuredAuditLogger(_dataDir);
+        var catalog = new TargetCatalogProvider();
+        var bridge = new SchedulerEngineBridge(_dataDir, catalog, logger);
+        var dep = bridge.EnsureEngineDeployed(_bgiRoot, forceOverwriteScript: false);
+        Assert.True(dep.Ok);
+
+        string combatDir = Path.Combine(_bgiRoot, "User", "AutoFight");
+        foreach (string f in SchedulerEngineBridge.BundledAutoFightFiles)
+        {
+            string p = Path.Combine(combatDir, f);
+            Assert.True(File.Exists(p), $"未自动部署软件自带战斗策略：{f}");
+            Assert.Contains("钟离", File.ReadAllText(p, Encoding.UTF8));
+        }
+
+        string customFile = Path.Combine(combatDir, SchedulerEngineBridge.BundledAutoFightFiles[0]);
+        File.WriteAllText(customFile, "// user-custom-keep\n钟离 e(hold)\n", Encoding.UTF8);
+        bridge.EnsureEngineDeployed(_bgiRoot, forceOverwriteScript: false);
+        Assert.Contains("user-custom-keep", File.ReadAllText(customFile, Encoding.UTF8));
+
+        // 2. ScriptRepoSyncService.ExtractOfficialArchive：正确提取 pathing/combat/js，拦截 Zip-Slip，绝不覆盖 HudTimeScheduler！
+        string testZip = Path.Combine(_dataDir, "mock_official_repo.zip");
+        using (var za = System.IO.Compression.ZipFile.Open(testZip, System.IO.Compression.ZipArchiveMode.Create))
+        {
+            static void AddEntry(System.IO.Compression.ZipArchive archive, string entryName, string text)
+            {
+                var e = archive.CreateEntry(entryName);
+                using var sw = new StreamWriter(e.Open(), Encoding.UTF8);
+                sw.Write(text);
+            }
+
+            AddEntry(za, "bettergi-scripts-list-main/repo/pathing/地方特产/蒙德/风车菊/01-风车菊.json", "{\"info\":{}}");
+            AddEntry(za, "bettergi-scripts-list-main/repo/combat/官方测试策略.txt", "钟离 e(hold)");
+            AddEntry(za, "bettergi-scripts-list-main/repo/js/DemoTool/main.js", "// demo js");
+            AddEntry(za, "bettergi-scripts-list-main/repo/js/HudTimeScheduler/main.js", "// evil overwrite attempt");
+            AddEntry(za, "bettergi-scripts-list-main/repo/pathing/../../escape.txt", "zip slip");
+        }
+
+        string engineMainPath = Path.Combine(SchedulerEngineBridge.GetJsDir(_bgiRoot), "main.js");
+        string engineBefore = File.ReadAllText(engineMainPath, Encoding.UTF8);
+        var (pCnt, cCnt, jCnt) = ScriptRepoSyncService.ExtractOfficialArchive(testZip, _bgiRoot);
+        Assert.Equal(1, pCnt);
+        Assert.Equal(1, cCnt);
+        Assert.Equal(1, jCnt);
+        Assert.True(File.Exists(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "蒙德", "风车菊", "01-风车菊.json")));
+        Assert.True(File.Exists(Path.Combine(_bgiRoot, "User", "AutoFight", "官方测试策略.txt")));
+        Assert.True(File.Exists(Path.Combine(_bgiRoot, "User", "JsScript", "DemoTool", "main.js")));
+        Assert.False(File.Exists(Path.Combine(_bgiRoot, "escape.txt")));
+        Assert.Equal(engineBefore, File.ReadAllText(engineMainPath, Encoding.UTF8));
+
+        // 3. InspectLibraryStatus 准确反映内置脚本与本地路线数量；懒人套餐不强依赖第三方 JS 脚本目录
+        var syncSvc = new ScriptRepoSyncService(bridge, catalog, logger);
+        var libStatus = syncSvc.InspectLibraryStatus(_bgiRoot);
+        Assert.True(libStatus.HasBundledScheduler);
+        Assert.True(libStatus.HasBundledCombatScripts);
+        Assert.True(libStatus.AutoFightCount >= 4);
+        Assert.All(BuiltInWorkflowPresets.All, preset => Assert.False(preset.CreateNativeScriptGroup));
+
+        // 4. 旧版 hud_settings.json 占位仓库名自动迁移至正式开源仓库
+        string migDir = Path.Combine(_dataDir, "mig_settings");
+        Directory.CreateDirectory(migDir);
+        File.WriteAllText(Path.Combine(migDir, "hud_settings.json"),
+            """{"UpdateRepoOwnerAndName":"BetterGiCompanion/BetterGiCompanion"}""", Encoding.UTF8);
+        var migratedStore = new JsonSettingsStore(migDir);
+        Assert.Equal(GitHubReleaseUpdateService.DefaultRepo, migratedStore.Current.UpdateRepoOwnerAndName);
+
+        // 5. 手机端「菜单」全面展示 7 大场景玩法口令
+        var (monitor, orch, driver, cooldowns, cat2, br2, vault) = BuildStack();
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var diag = new HealthDiagnosticsService(br2, cat2, vault, syncSvc);
+        var cmd = new NaturalLanguageCommander(orch, cat2, vault, cooldowns, settings, driver, diag, logger);
+        monitor.PollOnce();
+        var menuReply = await cmd.ExecuteAsync("菜单");
+        foreach (string kw in new[] { "状态", "截屏", "插队", "排队", "撤回", "养 阿罗夏", "查背包", "设置挖矿队", "本号无草神", "30分钟后暂停", "刷完关机", "空号待命", "一条龙", "自动秘境", "冷却" })
+        {
+            Assert.Contains(kw, menuReply.Text);
+        }
     }
 }

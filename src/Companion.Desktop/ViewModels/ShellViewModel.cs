@@ -30,7 +30,7 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private SolidColorBrush _topPhaseSoft = PhaseVisualHelper.GetPhaseSoftBackground(SessionRunPhase.Offline);
 
     // 开源版启动自动检查更新横幅
-    [ObservableProperty] private string _currentVersionBadge = "v2.1.0";
+    [ObservableProperty] private string _currentVersionBadge = "v2.2.0";
     [ObservableProperty] private bool _hasNewVersionAvailable;
     [ObservableProperty] private string _updateBannerHeadline = string.Empty;
     [ObservableProperty] private string _updateBannerDetail = string.Empty;
@@ -96,24 +96,26 @@ public sealed partial class ShellViewModel : ObservableObject
         Accounts.UpdateFromSnapshot(s);
     }
 
+    public void ApplyUpdateCheckResult(UpdateCheckResult res, bool silentIfUpToDate = false)
+    {
+        if (res.HasUpdate)
+        {
+            HasNewVersionAvailable = true;
+            UpdateBannerHeadline = $"发现新版本 v{res.LatestVersion}（当前 v{res.CurrentVersion}）";
+            UpdateBannerDetail = string.IsNullOrWhiteSpace(res.ReleaseNotes) ? "点击右侧按钮前往下载页更新至最新版" : res.ReleaseNotes;
+            UpdateDownloadUrl = !string.IsNullOrWhiteSpace(res.ReleaseUrl) ? res.ReleaseUrl : res.DownloadUrl;
+        }
+        else if (!silentIfUpToDate)
+        {
+            HasNewVersionAvailable = false;
+        }
+        Settings.ApplyUpdateCheckResult(res);
+    }
+
     public async Task<UpdateCheckResult> CheckForUpdatesAsync(bool silentIfUpToDate)
     {
         var res = await _updateService.CheckForUpdateAsync(_settings.Current.UpdateRepoOwnerAndName).ConfigureAwait(false);
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
-        {
-            if (res.HasUpdate)
-            {
-                HasNewVersionAvailable = true;
-                UpdateBannerHeadline = $"发现新版本 v{res.LatestVersion}（当前 v{res.CurrentVersion}）";
-                UpdateBannerDetail = string.IsNullOrWhiteSpace(res.ReleaseNotes) ? "点击右侧按钮前往下载页更新至最新版" : res.ReleaseNotes;
-                UpdateDownloadUrl = !string.IsNullOrWhiteSpace(res.ReleaseUrl) ? res.ReleaseUrl : res.DownloadUrl;
-            }
-            else if (!silentIfUpToDate)
-            {
-                HasNewVersionAvailable = false;
-            }
-            Settings.ApplyUpdateCheckResult(res);
-        });
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => ApplyUpdateCheckResult(res, silentIfUpToDate));
         return res;
     }
 

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Media;
@@ -103,6 +104,12 @@ public sealed partial class MiniHudViewModel : ObservableObject
     [ObservableProperty] private SolidColorBrush _phaseAccentBrush = PhaseVisualHelper.GetPhaseAccentBrush(SessionRunPhase.Offline);
     [ObservableProperty] private string _toastMessage = string.Empty;
     [ObservableProperty] private bool _hasToast;
+
+    // 软件内常驻版本更新引导（即使不打开主控台也能一眼看见并一键前往下载）
+    [ObservableProperty] private bool _hasUpdateAvailable;
+    [ObservableProperty] private string _updateBadgeText = string.Empty;
+    [ObservableProperty] private string _updateDetailText = string.Empty;
+    [ObservableProperty] private string _updateDownloadUrl = string.Empty;
 
     public ObservableCollection<LootEntry> ActiveLootItems { get; } = new();
     public ObservableCollection<RouteIssueEntry> ActiveRouteIssues { get; } = new();
@@ -626,5 +633,50 @@ public sealed partial class MiniHudViewModel : ObservableObject
         ShowToast("正在执行全自动免密换号...");
         var r = await _orchestrator.SwitchAccountFromVaultAsync(null, null);
         ShowToast(r.Message.Split('\n')[0], 6);
+    }
+
+    /// <summary>
+    /// 将 GitHub Releases 检查结果同步到游戏伴随浮窗（展开横幅 + 底部胶囊徽章），引导用户下载更新
+    /// </summary>
+    public void ApplyUpdateCheckResult(UpdateCheckResult res)
+    {
+        if (res.HasUpdate)
+        {
+            HasUpdateAvailable = true;
+            UpdateBadgeText = $"发现新版本 v{res.LatestVersion}（当前 v{res.CurrentVersion}）";
+            UpdateDetailText = string.IsNullOrWhiteSpace(res.ReleaseNotes)
+                ? "点右侧「前往下载」即可获取最新版 BgiHudPlugin.exe 覆盖升级"
+                : res.ReleaseNotes;
+            UpdateDownloadUrl = !string.IsNullOrWhiteSpace(res.ReleaseUrl) ? res.ReleaseUrl : res.DownloadUrl;
+        }
+        else if (res.CheckedSuccessfully)
+        {
+            HasUpdateAvailable = false;
+            UpdateBadgeText = string.Empty;
+            UpdateDetailText = string.Empty;
+        }
+    }
+
+    [RelayCommand]
+    private void OpenUpdateDownload()
+    {
+        string url = string.IsNullOrWhiteSpace(UpdateDownloadUrl)
+            ? $"https://github.com/{_settings.Current.UpdateRepoOwnerAndName}/releases"
+            : UpdateDownloadUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            ShowToast("已在浏览器打开最新版下载页，下载后直接替换 BgiHudPlugin.exe 即可升级", 6);
+        }
+        catch (Exception ex)
+        {
+            ShowToast($"打开下载页失败：{ex.Message}", 5);
+        }
+    }
+
+    [RelayCommand]
+    private void DismissUpdateNotice()
+    {
+        HasUpdateAvailable = false;
     }
 }

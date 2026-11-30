@@ -590,24 +590,25 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
                 items = new object[]
                 {
                     new { type = "menu", name = "⚡控台", sub_menu_items = new object[] {
+                        new { type = "send_message", name = "全部玩法菜单", send_message = "菜单" },
                         new { type = "send_message", name = "运行状态", send_message = "状态" },
                         new { type = "send_message", name = "实时截屏", send_message = "截屏" },
-                        new { type = "send_message", name = "暂停挂机", send_message = "暂停" },
-                        new { type = "send_message", name = "恢复继续", send_message = "继续" },
+                        new { type = "send_message", name = "暂停/继续", send_message = "暂停" },
                         new { type = "send_message", name = "停止任务", send_message = "停止" }
                     }},
-                    new { type = "menu", name = "⚔战斗与体检", sub_menu_items = new object[] {
-                        new { type = "send_message", name = "战斗方案", send_message = "战斗方案" },
-                        new { type = "send_message", name = "系统体检", send_message = "体检" },
-                        new { type = "send_message", name = "冷却列表", send_message = "冷却" },
+                    new { type = "menu", name = "⚔刷图与配队", sub_menu_items = new object[] {
+                        new { type = "send_message", name = "一键一条龙", send_message = "一条龙" },
                         new { type = "send_message", name = "自动秘境", send_message = "自动秘境" },
-                        new { type = "send_message", name = "撤回上步", send_message = "撤回" }
+                        new { type = "send_message", name = "查配队/草神", send_message = "查配队" },
+                        new { type = "send_message", name = "战斗方案", send_message = "战斗方案" },
+                        new { type = "send_message", name = "冷却与体检", send_message = "冷却" }
                     }},
-                    new { type = "menu", name = "👤多号", sub_menu_items = new object[] {
+                    new { type = "menu", name = "👤多号与电源", sub_menu_items = new object[] {
                         new { type = "send_message", name = "自动换号", send_message = "换号" },
                         new { type = "send_message", name = "空号待命", send_message = "空号待命" },
                         new { type = "send_message", name = "换回原号", send_message = "换回我的号" },
-                        new { type = "send_message", name = "账号列表", send_message = "账号" }
+                        new { type = "send_message", name = "账号列表", send_message = "账号" },
+                        new { type = "send_message", name = "刷完自动关机", send_message = "刷完关机" }
                     }},
                     new { type = "menu", name = "📂配置组", sub_menu_items = grpItems }
                 }
@@ -627,15 +628,18 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
     {
         var items = new object[]
         {
+            new { type = "command", name = "菜单", desc = "查看全部 7 大类口令与玩法手册", only_admin = false },
             new { type = "command", name = "状态", desc = "查看实时进度、战斗方案与收获", only_admin = false },
             new { type = "command", name = "截屏", desc = "回传当前原神/分身画面", only_admin = false },
-            new { type = "command", name = "战斗方案", desc = "查看当前生效战斗脚本与各组策略", only_admin = false },
-            new { type = "command", name = "体检", desc = "8 项系统健康一键体检", only_admin = false },
-            new { type = "command", name = "暂停", desc = "暂停挂机", only_admin = false },
+            new { type = "command", name = "一条龙", desc = "启动 BetterGI 日常一条龙", only_admin = false },
+            new { type = "command", name = "自动秘境", desc = "自动清体力打秘境", only_admin = false },
+            new { type = "command", name = "查配队", desc = "查看本号挖矿/打怪/采花队与草神偏好", only_admin = false },
+            new { type = "command", name = "冷却", desc = "查看本号特产/矿石 48h/72h 冷却", only_admin = false },
+            new { type = "command", name = "体检", desc = "系统环境与脚本库一键体检", only_admin = false },
+            new { type = "command", name = "暂停", desc = "暂停或继续挂机", only_admin = false },
             new { type = "command", name = "停止", desc = "破暂停死锁安全停止", only_admin = false },
             new { type = "command", name = "换号", desc = "全自动免密双号切换", only_admin = false },
-            new { type = "command", name = "空号待命", desc = "关游戏 0 顶号风险待命", only_admin = false },
-            new { type = "command", name = "换回我的号", desc = "自动切回原号继续刷", only_admin = false }
+            new { type = "command", name = "空号待命", desc = "关游戏 0 顶号风险待命", only_admin = false }
         };
         await UpsertPanelAsync(token, "c2c", "all", null, C2cPanelRemark, new { items, remark = C2cPanelRemark }, ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(groupOpenId))

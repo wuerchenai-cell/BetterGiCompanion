@@ -1,0 +1,67 @@
+// BetterGI Companion 内置通用全角色循环策略（开箱自带，无需额外下载第三方脚本）
+// 说明：BetterGI 会自动跳过不在当前队伍中的角色，仅按顺序执行队内已有角色的护盾/治疗/后台/驻场输出循环。
+
+// 1. 优先开盾与治疗保生存
+钟离 e(hold),wait(0.25),q,wait(0.2)
+茜特菈莉 e,q,wait(0.2)
+莱依拉 e,q,wait(0.2)
+迪奥娜 e(hold),q,wait(0.2)
+诺艾尔 e,q,attack(1.2)
+白术 e,q,wait(0.2)
+珊瑚宫心海 e,q,wait(0.2)
+芭芭拉 e,q,wait(0.2)
+班尼特 q,e,wait(0.2)
+希诺宁 e,attack(0.6),q,wait(0.2)
+爱可菲 e,q,wait(0.2)
+伊涅芙 e,q,wait(0.2)
+哥伦比娅 e,q,wait(0.2)
+尼可 e,q,wait(0.2)
+雅珂达 e,q,wait(0.2)
+
+// 2. 后台挂元素与增伤副C
+芙宁娜 e,q,wait(0.25)
+纳西妲 e(hold),q,wait(0.2)
+枫原万叶 e,attack(0.3),q,wait(0.2)
+砂糖 e,q,wait(0.2)
+行秋 q,e,wait(0.2)
+夜兰 q,e,wait(0.2)
+香菱 q,e,wait(0.2)
+菲谢尔 e,q,wait(0.2)
+八重神子 e,e,e,q,wait(0.2)
+艾梅莉埃 e,q,wait(0.2)
+千织 e,q,wait(0.2)
+欧洛伦 e,q,wait(0.2)
+伊安珊 e,q,wait(0.2)
+法尔伽 e,q,wait(0.2)
+叶洛亚 e,q,wait(0.2)
+莉奈娅 e,q,wait(0.2)
+
+// 3. 常见驻场主C输出与兜底循环
+玛薇卡 e,q,charge(2.6)
+那维莱特 e,q,charge(3.2)
+阿蕾奇诺 e,charge(0.6),attack(2.5),q
+丝柯克 e,q,attack(2.4)
+基尼奇 e,attack(2.2),q
+恰斯卡 e,charge(2.4),q
+瓦雷莎 e,attack(2.2),q
+菲林斯 e,q,attack(2.2)
+奈芙尔 e,q,attack(2.2)
+阿罗夏 e,q,attack(2.2)
+薇斯纳 e,q,attack(2.2)
+奥黛塔 e,q,attack(2.2)
+娜维娅 q,e,attack(1.8),e
+克洛琳德 e,attack(2.5),q
+莱欧斯利 e,attack(2.2),charge(0.6),q
+雷电将军 e,q,attack(2.6)
+神里绫华 dash,e,q,attack(1.6),charge(0.6)
+胡桃 e,attack(0.4),charge(0.6),attack(0.4),charge(0.6),q
+艾尔海森 q,attack(2.0),e,attack(1.6)
+流浪者 e,attack(2.5),q
+甘雨 e,q,charge(1.8)
+魈 e,e,q,attack(2.0)
+提纳里 e,q,charge(1.5),charge(1.5)
+刻晴 e,e,q,attack(1.8)
+迪卢克 e,attack(0.4),e,attack(0.4),e,q
+嘉明 q,e,attack(1.8)
+雷泽 e,q,attack(2.2)
+旅行者 e,q,attack(1.5)

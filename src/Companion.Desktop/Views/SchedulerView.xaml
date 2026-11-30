@@ -13,14 +13,44 @@
                     <TextBlock Text="挑材料刷" Style="{StaticResource StudioPageTitleText}" />
                     <TextBlock Text="直接搜材料名点「立即开刷」就行，不用自己建配置组；也可以把多个材料排在一起连着刷" Style="{StaticResource StudioPageSubtitleText}" />
                 </StackPanel>
-                <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="11,6"
-                           Command="{Binding RefreshAllCommand}" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="13.5" Margin="0,0,5,0" />
-                        <TextBlock Text="刷新列表" FontSize="12" VerticalAlignment="Center" />
-                    </StackPanel>
-                </ui:Button>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <ui:Button Appearance="Primary" Padding="11,6" Margin="0,0,8,0"
+                               Command="{Binding SyncOfficialScriptRepoCommand}"
+                               ToolTip="无需手动到处找脚本！点一下自动装齐官方全套地图采集路线、战斗脚本与 JS 脚本">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13.5" Margin="0,0,5,0" />
+                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ui:Button>
+                    <ui:Button Appearance="Secondary" Padding="11,6"
+                               Command="{Binding RefreshAllCommand}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="13.5" Margin="0,0,5,0" />
+                            <TextBlock Text="刷新列表" FontSize="12" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ui:Button>
+                </StackPanel>
             </DockPanel>
+
+            <!-- 新手缺地图路线引导条（纯新装 BetterGI 路线为空时自动亮起，一键装齐全部路线与脚本！） -->
+            <Border Visibility="{Binding NeedsScriptRepoSync, Converter={StaticResource BoolToVis}}"
+                    Background="#28EBC56E" BorderBrush="#77EBC56E" BorderThickness="1"
+                    CornerRadius="10" Padding="13,10" Margin="0,0,0,12">
+                <DockPanel>
+                    <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="13,6" VerticalAlignment="Center"
+                               Command="{Binding SyncOfficialScriptRepoCommand}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13" Margin="0,0,5,0" />
+                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </ui:Button>
+                    <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                        <TextBlock Text="还没装地图采集路线？不用到处找，点右侧按钮一键全自动装齐！" Foreground="#FEF08A" FontSize="12.5" FontWeight="SemiBold" />
+                        <TextBlock Text="软件已离线自带 V8 调度引擎与 3 套通用战斗脚本；点击右侧即可通过国内高速源自动补齐 5000+ 官方采集路线、战斗与实用脚本。"
+                                   Foreground="#FDE68A" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
 
             <Border Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}"
                     Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"

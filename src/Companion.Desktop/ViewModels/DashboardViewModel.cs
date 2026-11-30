@@ -23,12 +23,15 @@ public sealed partial class DashboardViewModel : ObservableObject
     private readonly CommandOrchestrator _orchestrator;
     private readonly HealthDiagnosticsService _diagnostics;
     private readonly ISchedulerEngineBridge _bridge;
+    private readonly IScriptRepoSyncService _scriptSync;
     private readonly IAuditLogger _logger;
     private readonly Func<string> _bgiRootResolver;
     private readonly Action<int> _navigateAction;
     private string _lastSessionLootFp = string.Empty;
     private string _lastTodayLootFp = string.Empty;
     private string _lastEventsFp = string.Empty;
+    private DateTime _lastLibInspectAt = DateTime.MinValue;
+    private bool _cachedNeedsPathingSync;
     private bool _checkedSetupOnce;
 
     [ObservableProperty] private string _phaseDisplayName = "待命中";
@@ -54,9 +57,12 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private bool _isSessionLootEmpty = true;
     [ObservableProperty] private bool _isTodayLootEmpty = true;
 
-    // 萌新开箱自动体检引导条
+    // 萌新开箱自动体检引导条（含官方脚本与路线库缺失自动提示）
     [ObservableProperty] private bool _needsQuickSetup;
     [ObservableProperty] private string _quickSetupHint = string.Empty;
+    [ObservableProperty] private bool _needsPathingSync;
+    [ObservableProperty] private bool _isSyncingScripts;
+    [ObservableProperty] private string _syncScriptsBtnText = "一键装齐路线库";
 
     [ObservableProperty] private SolidColorBrush _phaseAccentBrush = PhaseVisualHelper.GetPhaseAccentBrush(SessionRunPhase.Offline);
     [ObservableProperty] private SolidColorBrush _phaseSoftBrush = PhaseVisualHelper.GetPhaseSoftBackground(SessionRunPhase.Offline);
@@ -69,6 +75,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         CommandOrchestrator orchestrator,
         HealthDiagnosticsService diagnostics,
         ISchedulerEngineBridge bridge,
+        IScriptRepoSyncService scriptSync,
         IAuditLogger logger,
         Func<string> bgiRootResolver,
         Action<int> navigateAction)
@@ -76,6 +83,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         _orchestrator = orchestrator;
         _diagnostics = diagnostics;
         _bridge = bridge;
+        _scriptSync = scriptSync;
         _logger = logger;
         _bgiRootResolver = bgiRootResolver;
         _navigateAction = navigateAction;
@@ -126,19 +134,26 @@ public sealed partial class DashboardViewModel : ObservableObject
             HasQueueSummary = false;
         }
 
-        // 实时检查是否还需要萌新一键初始化（目录缺失 / 未绑 F9F10 / 未装调度脚本）
+        // 实时检查是否还需要萌新一键初始化（目录缺失 / 未绑 F9F10 / 未装自带调度脚本 / 还没装地图路线库）
         bool missingHotkeys = !s.HasSuspendHotkey || !s.HasCancelHotkey;
         string bgiRoot = s.BgiRootPath;
         bool missingJs = !string.IsNullOrWhiteSpace(bgiRoot) && !System.IO.File.Exists(System.IO.Path.Combine(bgiRoot, "User", "JsScript", "HudTimeScheduler", "main.js"));
         bool missingDir = string.IsNullOrWhiteSpace(bgiRoot) || !System.IO.File.Exists(System.IO.Path.Combine(bgiRoot, "BetterGI.exe"));
-        NeedsQuickSetup = missingDir || missingHotkeys || missingJs;
+        if (!missingDir && (DateTime.UtcNow - _lastLibInspectAt).TotalSeconds >= 30)
+        {
+            _lastLibInspectAt = DateTime.UtcNow;
+            _cachedNeedsPathingSync = _scriptSync.InspectLibraryStatus(bgiRoot).NeedsPathingSync;
+        }
+        NeedsPathingSync = !missingDir && _cachedNeedsPathingSync;
+        NeedsQuickSetup = missingDir || missingHotkeys || missingJs || NeedsPathingSync;
         if (NeedsQuickSetup)
         {
             var issues = new List<string>();
             if (missingDir) issues.Add("还没找到 BetterGI 文件夹");
             if (missingHotkeys) issues.Add("还没设置暂停/停止快捷键 (F9/F10)");
-            if (missingJs) issues.Add("还没安装自动排班脚本");
-            QuickSetupHint = "初次使用只需点一下右侧按钮，自动帮你搞定：" + string.Join("、", issues);
+            if (missingJs) issues.Add("还没安装自带调度与通用战斗脚本");
+            if (NeedsPathingSync) issues.Add("还没装地图采集路线库（可点「一键装齐路线库」自动下载）");
+            QuickSetupHint = "初次使用只需点右侧按钮，软件帮你全自动搞定：" + string.Join("、", issues);
         }
         else if (!_checkedSetupOnce)
         {
@@ -198,7 +213,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         }
         var msgs = new List<string>();
         var eng = _bridge.EnsureEngineDeployed(root, forceOverwriteScript: false);
-        msgs.Add(eng.Ok ? "自动排班脚本已就绪" : eng.Message);
+        msgs.Add(eng.Ok ? eng.Message : eng.Message);
 
         var snap = _orchestrator.CurrentSnapshot;
         if (!snap.HasSuspendHotkey || !snap.HasCancelHotkey)
@@ -206,7 +221,38 @@ public sealed partial class DashboardViewModel : ObservableObject
             var hk = BetterGiEnvironmentService.BindRecommendedHotkeys(root);
             msgs.Add(hk.Message);
         }
+        _lastLibInspectAt = DateTime.MinValue;
         SetFeedback(string.Join("；", msgs));
+    }
+
+    [RelayCommand]
+    private async Task SyncOfficialScriptsAsync()
+    {
+        if (IsSyncingScripts) return;
+        string root = _bgiRootResolver();
+        if (!BetterGiEnvironmentService.IsValidBgiRoot(root))
+        {
+            SetFeedback("还没找到 BetterGI.exe，请先在「检查与设置」选中 BetterGI 文件夹。");
+            _navigateAction(4);
+            return;
+        }
+
+        IsSyncingScripts = true;
+        SyncScriptsBtnText = "下载中...";
+        try
+        {
+            var progress = new Progress<string>(msg => SetFeedback(msg));
+            var res = await _scriptSync.SyncOfficialRepositoryAsync(root, progress);
+            _lastLibInspectAt = DateTime.MinValue;
+            if (res.Ok) _cachedNeedsPathingSync = false;
+            NeedsPathingSync = _cachedNeedsPathingSync;
+            SetFeedback(res.Message);
+        }
+        finally
+        {
+            IsSyncingScripts = false;
+            SyncScriptsBtnText = "一键装齐路线库";
+        }
     }
 
     [RelayCommand]

@@ -142,37 +142,33 @@ public static class BuiltInWorkflowPresets
     public static IReadOnlyList<WorkflowPreset> All { get; } = new List<WorkflowPreset>
     {
         new(
-            Id: "weapon_ore_forge",
-            Title: "武器经验魔矿一条龙",
-            Subtitle: "自动生成 BetterGI 配置组：矿产资源批发(智能CD挖矿) → 自动锻造魔矿(铁匠铺每日30个)",
-            Category: "武器养成",
-            RecommendedPartyHint: "需带钟离 / 大剑角色 / 莉奈娅",
-            TargetQueries: new[] { "萃凝晶", "水晶块" },
-            CreateNativeScriptGroup: true,
-            NativeJsScripts: new[] { "AbundantOre", "铁匠铺" }),
-        new(
             Id: "fast_ore_run",
             Title: "高产矿石速挖（萃凝晶 + 水晶块）",
-            Subtitle: "免建组直接连挖枫丹/纳塔萃凝晶与水晶块，自动记 72 小时刷新 CD",
+            Subtitle: "软件自带引擎直接连挖萃凝晶与水晶块，自动记 72 小时刷新 CD 并自动切挖矿队",
             Category: "武器养成",
-            RecommendedPartyHint: "推荐钟离或玛薇卡等大剑队",
+            RecommendedPartyHint: "推荐钟离 / 诺艾尔等双手剑角色（可在上方配好挖矿队）",
             TargetQueries: new[] { "萃凝晶", "水晶块" }),
         new(
             Id: "daily_resin_domain",
             Title: "日常清体力 · 自动秘境",
-            Subtitle: "立即启动 BetterGI 原生自动秘境清体力，打完原地待命",
-            Category: "日常托管",
-            RecommendedPartyHint: "确保已在游戏内切好秘境主力队",
+            Subtitle: "无需任何第三方脚本！直接调用 BetterGI 原生自动秘境清体力，打完原地待命",
+            Category: "开箱即用",
+            RecommendedPartyHint: "可在上方填好「打怪队」，系统会自动切好队伍再打",
             TargetQueries: new[] { "solo:AutoDomain" }),
         new(
-            Id: "weekly_teapot_buy",
-            Title: "每周尘歌壶白嫖魔矿",
-            Subtitle: "生成/调用「尘歌壶洞天百宝购买」脚本一键换取每周 40 个精锻用魔矿",
-            Category: "武器养成",
-            RecommendedPartyHint: "任意队伍均可",
-            TargetQueries: Array.Empty<string>(),
-            CreateNativeScriptGroup: true,
-            NativeJsScripts: new[] { "尘歌壶洞天百宝购买" })
+            Id: "auto_wood_farm",
+            Title: "全自动伐木 · 囤尘歌壶建材",
+            Subtitle: "无需外部脚本！直接调用原生自动伐木功能，轻松囤积家园建筑木材",
+            Category: "开箱即用",
+            RecommendedPartyHint: "建议携带「王树瑞佑」小道具",
+            TargetQueries: new[] { "solo:AutoWood" }),
+        new(
+            Id: "auto_fishing_farm",
+            Title: "全自动钓鱼 · 轻松囤鱼换武器",
+            Subtitle: "无需外部脚本！直接调用原生自动钓鱼（渔获/灰河渡手等鱼获轻松挂机）",
+            Category: "开箱即用",
+            RecommendedPartyHint: "站在任意钓鱼点前点击即可开始",
+            TargetQueries: new[] { "solo:AutoFishing" })
     };
 }
 
