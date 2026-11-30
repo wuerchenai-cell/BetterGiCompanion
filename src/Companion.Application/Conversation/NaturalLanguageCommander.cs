@@ -8,6 +8,7 @@ using Companion.Application.Diagnostics;
 using Companion.Application.Orchestration;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
+using Companion.Core.Knowledge;
 using Companion.Core.Nlu;
 using Companion.Core.Scheduling;
 using Companion.Core.StateMachine;
@@ -58,8 +59,11 @@ public sealed class NaturalLanguageCommander
     private int _pendingCount;
     private TargetOption? _pendingCooldownTarget;
     private List<TargetOption> _pendingCharBundle = new();
+    private List<string> _pendingParties = new();
     private string _pendingCharName = string.Empty;
     private string _lastDiscussedMaterial = string.Empty;
+    // L3 多轮上下文滑动窗口（保存最近 6 轮共 12 条消息，喂给大模型 Agent 做跨轮指代与多步规划）
+    private readonly List<(string Role, string Content)> _recentHistory = new();
 
     private bool HasFreshContext => (DateTime.Now - _lastContextAt).TotalMinutes <= 12;
 
@@ -120,12 +124,16 @@ public sealed class NaturalLanguageCommander
             var report = IntentPipeline.Parse(rawMessage, aliases, hasPending, hasCdPending);
             _logger.Info("NLU", $"收到指令 \"{rawMessage}\" -> {report.ExplainSummary}");
 
-            // 若规则未命中且开启了 AI 大模型大脑，逐条顺序执行 AI 翻译出的每条标准命令（绝不递归调 AI，彻底杜绝多条命令拼接丢失！）
+            // 若规则未命中且开启了 AI 大模型大脑，注入近 6 轮对话历史 + 动态检索 Top-25 真实目标 + 今日秘境日历 + 6 场景配队 + 冷却表！
             if (report.Primary.Kind == IntentKind.Unknown && _settings.Current.AiBrainEnabled && _aiClient != null)
             {
                 var snap = _orchestrator.CurrentSnapshot;
-                var sampleTargets = _catalog.GetUnifiedTargets(snap.BgiRootPath).Take(30).Select(t => t.GroupName).ToList();
-                var (commands, naturalReply) = await _aiClient.TryTranslateAsync(_settings.Current, rawMessage, snap, sampleTargets, aliases, ct).ConfigureAwait(false);
+                var allTargets = _catalog.GetUnifiedTargets(snap.BgiRootPath);
+                var relevantTargets = SelectMostRelevantTargetsForAi(rawMessage, allTargets, 25);
+                var extraCtx = BuildAiAgentContext(snap);
+
+                var (commands, naturalReply) = await _aiClient.TryTranslateAsync(
+                    _settings.Current, rawMessage, snap, relevantTargets, aliases, ct, extraCtx).ConfigureAwait(false);
                 if (commands is { Count: > 0 })
                 {
                     var subTexts = new List<string>();
@@ -135,12 +143,18 @@ public sealed class NaturalLanguageCommander
                     NluResolutionReport? lastSubReport = null;
                     bool includedStatusReport = false;
 
-                    foreach (string cmd in commands.Take(3))
+                    foreach (string cmd in commands.Take(5))
                     {
+                        string? subPref = TryHandleAccountPrefShortcut(cmd, _orchestrator.CurrentSnapshot);
+                        if (!string.IsNullOrWhiteSpace(subPref))
+                        {
+                            subTexts.Add(subPref);
+                            continue;
+                        }
                         var subReport = IntentPipeline.Parse(cmd, aliases, HasFreshContext && HasAnyPending(), HasFreshContext && _pendingCooldownTarget != null);
                         lastSubReport = subReport;
                         if (subReport.Primary.Kind == IntentKind.Unknown) continue;
-                        if (subReport.Intents.Any(i => i.Kind is IntentKind.Status or IntentKind.Menu)) includedStatusReport = true;
+                        if (subReport.Intents.Any(i => i.Kind is IntentKind.Status or IntentKind.Menu or IntentKind.QueryTodayDomains)) includedStatusReport = true;
                         var subReply = await DispatchIntentsAsync(subReport, ct).ConfigureAwait(false);
                         if (!string.IsNullOrWhiteSpace(subReply.Text)) subTexts.Add(subReply.Text);
                         if (subReply.ImageJpegBytes != null) { subImg = subReply.ImageJpegBytes; subCap = subReply.ImageCaption; }
@@ -154,6 +168,7 @@ public sealed class NaturalLanguageCommander
                         {
                             combined = AppendFarmedProgressSummary(combined, stateBefore, _orchestrator.CurrentSnapshot);
                         }
+                        RecordConversationTurn(rawMessage, combined);
                         return new CommandReply
                         {
                             Text = combined,
@@ -166,9 +181,11 @@ public sealed class NaturalLanguageCommander
                 }
                 if (!string.IsNullOrWhiteSpace(naturalReply))
                 {
+                    string aiText = AppendFarmedProgressSummary(naturalReply, stateBefore, _orchestrator.CurrentSnapshot);
+                    RecordConversationTurn(rawMessage, aiText);
                     return new CommandReply
                     {
-                        Text = AppendFarmedProgressSummary(naturalReply, stateBefore, _orchestrator.CurrentSnapshot),
+                        Text = aiText,
                         NluReport = report
                     };
                 }
@@ -177,12 +194,17 @@ public sealed class NaturalLanguageCommander
             var reply = await DispatchIntentsAsync(report, ct).ConfigureAwait(false);
             reply.NluReport = report;
 
-            // 手机端发送任意指令后，自动附带「当前已刷进度与收获内容速览」（本身已含完整状态报告或纯菜单时不重复叠加）
-            bool skipFooter = report.Intents.Any(i => i.Kind is IntentKind.Status or IntentKind.Menu);
+            // 手机端执行控制/刷图/换号动作后，附带紧凑 2 行进度与收获速览（纯查询/配置/菜单类不刷屏）
+            bool skipFooter = report.Intents.Any(i => i.Kind is
+                IntentKind.Status or IntentKind.Menu or IntentKind.BrowseCatalog or
+                IntentKind.ListCooldowns or IntentKind.ListAccounts or IntentKind.QueryCharacterBuild or
+                IntentKind.QueryWhoUsesMaterial or IntentKind.QueryCombatStrategy or IntentKind.RunHealthDiagnostics or
+                IntentKind.SetAutoReport or IntentKind.QueryTodayDomains or IntentKind.Unknown);
             if (!skipFooter && !string.IsNullOrWhiteSpace(reply.Text))
             {
                 reply.Text = AppendFarmedProgressSummary(reply.Text, stateBefore, _orchestrator.CurrentSnapshot);
             }
+            RecordConversationTurn(rawMessage, reply.Text);
             return reply;
         }
         finally
@@ -276,10 +298,23 @@ public sealed class NaturalLanguageCommander
                     _orchestrator.PendingPowerAction = slots.PostPowerAction ?? PostCompletionPowerAction.None;
                     replies.Add(_orchestrator.PendingPowerAction switch
                     {
-                        PostCompletionPowerAction.Shutdown => "⏻ 已预约：全部任务刷完后 30 秒倒计时自动关机！",
-                        PostCompletionPowerAction.Hibernate => "🌙 已预约：全部任务刷完后 30 秒倒计时自动休眠！",
-                        _ => "✅ 已取消完后电源动作。"
+                        PostCompletionPowerAction.Shutdown => "已预约：全部任务完成后 30 秒倒计时关机。",
+                        PostCompletionPowerAction.Hibernate => "已预约：全部任务完成后 30 秒倒计时休眠。",
+                        _ => "已取消任务完成后的电源动作。"
                     });
+                    break;
+
+                case IntentKind.SetAutoReport:
+                    int repMin = Math.Clamp(slots.AutoReportIntervalMinutes ?? 0, 0, 240);
+                    _settings.Current.QqAutoReportIntervalMinutes = repMin;
+                    _settings.Save();
+                    replies.Add(repMin > 0
+                        ? $"已开启定时进度播报：挂机期间每隔 {repMin} 分钟自动汇报一次进度与收获。"
+                        : "已关闭定时进度播报（任务全部完成或出现异常时仍会主动通知）。");
+                    break;
+
+                case IntentKind.BrowseCatalog:
+                    replies.Add(HandleBrowseCatalog(state.BgiRootPath, slots.FarmTargetQuery));
                     break;
 
                 case IntentKind.ListAccounts:
@@ -334,7 +369,7 @@ public sealed class NaturalLanguageCommander
                     break;
 
                 case IntentKind.QueryCharacterBuild:
-                    replies.Add(HandleCharacterBuild(state.BgiRootPath, slots.FarmTargetQuery ?? ""));
+                    replies.Add(await HandleCharacterBuildAsync(state.BgiRootPath, slots.FarmTargetQuery ?? "", slots.AutoExecuteCharacterBuild).ConfigureAwait(false));
                     break;
 
                 case IntentKind.QueryWhoUsesMaterial:
@@ -394,8 +429,42 @@ public sealed class NaturalLanguageCommander
                     replies.Add(await HandleCandidateSelectionAsync(state, slots.SelectedCandidateNumber ?? 1).ConfigureAwait(false));
                     break;
 
+                case IntentKind.QueryTodayDomains:
+                    replies.Add(GenshinKnowledgeGraph.GetTodayOpenSummary());
+                    break;
+
+                case IntentKind.ClaimDailyRewards:
+                    var claimPlan = new FarmPlan
+                    {
+                        StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                        Stages = new() { new() { TaskKind = FarmTaskKinds.ClaimDaily, GroupName = "领取历练点奖励", SourceKey = "claim:daily" } }
+                    };
+                    var claimRes = await _orchestrator.DispatchFarmPlanAsync(claimPlan).ConfigureAwait(false);
+                    replies.Add(claimRes.Message);
+                    break;
+
+                case IntentKind.RunAutoStygian:
+                    var stygPlan = new FarmPlan
+                    {
+                        StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                        Stages = new() { new() { TaskKind = FarmTaskKinds.AutoStygian, GroupName = "幽境危战", SourceKey = "stygian:auto" } }
+                    };
+                    var stygRes = await _orchestrator.DispatchFarmPlanAsync(stygPlan).ConfigureAwait(false);
+                    replies.Add(stygRes.Message);
+                    break;
+
+                case IntentKind.StartMultiAccountAutopilot:
+                    var powerAction = slots.PostPowerAction ?? PostCompletionPowerAction.None;
+                    var apRes = _orchestrator.StartMultiAccountAutopilot(slots.AutopilotMode ?? "一条龙", powerAction);
+                    replies.Add(apRes.Message);
+                    break;
+
+                case IntentKind.CancelMultiAccountAutopilot:
+                    replies.Add(_orchestrator.CancelMultiAccountAutopilot().Message);
+                    break;
+
                 default:
-                    replies.Add("🤔 没太明白你的意思～发「状态」「截屏」「刷 慕风蘑菇」「换号」「换队 队伍名」或「菜单」查看全部指令。");
+                    replies.Add(await HandleSmartUnknownFallbackAsync(state, report.RawInput).ConfigureAwait(false));
                     break;
             }
         }
@@ -422,16 +491,102 @@ public sealed class NaturalLanguageCommander
             return res.Message;
         }
 
+        // 支持一句多目标自动连刷（如「刷 慕风蘑菇 和 风车菊」「先刷 水晶块 30分钟 再刷 植绒草 50个」）
+        if (slots.MultiFarmTargets is { Count: >= 2 })
+        {
+            return await ExecuteMultiFarmSegmentsAsync(state, mode, slots.MultiFarmTargets).ConfigureAwait(false);
+        }
+
         string query = slots.FarmTargetQuery ?? string.Empty;
         if (string.IsNullOrWhiteSpace(query) && HasFreshContext && !string.IsNullOrWhiteSpace(_lastDiscussedMaterial))
             query = _lastDiscussedMaterial;
+
+        // 1. 优先走原神领域知识图谱：地脉花 -> 首领 BOSS -> 秘境副本（含凌晨 4 点换日、非开放日提醒与周日精准序号）
+        var kLey = GenshinKnowledgeGraph.ResolveLeyLine(query);
+        if (kLey != null)
+        {
+            string country = !string.IsNullOrWhiteSpace(slots.LeyLineCountry) ? slots.LeyLineCountry! : kLey.Country;
+            var leyOpt = new TargetOption
+            {
+                GroupName = kLey.DisplayName,
+                SourceKey = $"leyline:{kLey.LeyLineType}",
+                Category = "地脉与首领",
+                EnabledPathingCount = 1
+            };
+            _lastDiscussedMaterial = kLey.DisplayName;
+            _lastContextAt = DateTime.Now;
+            var stage = CommandOrchestrator.CreateStageFromTargetOption(leyOpt, 0, slots.TargetCount, leyLineCountry: country);
+            var lPlan = new FarmPlan
+            {
+                ResumeFromBreakpoint = false,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = new() { stage }
+            };
+            var lRes = await _orchestrator.DispatchFarmPlanAsync(lPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
+            return lRes.Message + "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
+        }
+
+        var kBoss = GenshinKnowledgeGraph.ResolveBoss(query);
+        if (kBoss != null)
+        {
+            var bossOpt = new TargetOption
+            {
+                GroupName = kBoss.BossName,
+                SourceKey = $"boss:{kBoss.BossName}",
+                Category = "地脉与首领",
+                Region = kBoss.Region,
+                EnabledPathingCount = 1
+            };
+            _lastDiscussedMaterial = kBoss.BossName;
+            _lastContextAt = DateTime.Now;
+            var stage = CommandOrchestrator.CreateStageFromTargetOption(bossOpt, 0, slots.TargetCount);
+            var bPlan = new FarmPlan
+            {
+                ResumeFromBreakpoint = false,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = new() { stage }
+            };
+            var bRes = await _orchestrator.DispatchFarmPlanAsync(bPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
+            return bRes.Message + "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
+        }
+
+        var (kDomain, kSundayIdx, kOpenToday, kScheduleNote) = GenshinKnowledgeGraph.ResolveDomain(query);
+        if (kDomain != null && !kOpenToday)
+        {
+            return $"{kScheduleNote}\n\n{GenshinKnowledgeGraph.GetTodayOpenSummary()}";
+        }
+        if (kDomain != null)
+        {
+            var domainOpt = new TargetOption
+            {
+                GroupName = kDomain.DomainName,
+                SourceKey = $"domain:{kDomain.DomainName}",
+                Category = "秘境副本",
+                Region = kDomain.Region,
+                EnabledPathingCount = 1
+            };
+            _lastDiscussedMaterial = kDomain.DomainName;
+            _lastContextAt = DateTime.Now;
+            var stage = CommandOrchestrator.CreateStageFromTargetOption(domainOpt, 0, slots.TargetCount, sundaySelectedValue: kSundayIdx);
+            var dPlan = new FarmPlan
+            {
+                ResumeFromBreakpoint = false,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = new() { stage }
+            };
+            var dRes = await _orchestrator.DispatchFarmPlanAsync(dPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
+            string extraNote = string.IsNullOrWhiteSpace(kScheduleNote)
+                ? "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）"
+                : $"\n（{kScheduleNote}；已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
+            return dRes.Message + extraNote;
+        }
 
         var (exact, cands) = _catalog.ResolveTarget(state.BgiRootPath, query);
         if (exact != null)
         {
             _lastDiscussedMaterial = exact.GroupName;
             _lastContextAt = DateTime.Now;
-            return await ExecuteResolvedTargetAsync(state, exact, mode, slots.DurationMinutes, slots.TargetCount, bypassCooldown: false).ConfigureAwait(false);
+            return await ExecuteResolvedTargetAsync(state, exact, mode, slots.DurationMinutes, slots.TargetCount, bypassCooldown: false, slots.LeyLineCountry).ConfigureAwait(false);
         }
 
         if (cands.Count > 0)
@@ -442,17 +597,96 @@ public sealed class NaturalLanguageCommander
             _pendingCount = slots.TargetCount;
             _pendingCooldownTarget = null;
             _pendingCharBundle.Clear();
+            _pendingParties.Clear();
             _lastContextAt = DateTime.Now;
 
             var sb = new StringBuilder();
-            sb.AppendLine($"🔍 找到 {cands.Count} 个相近目标，回复数字序号即可开刷（仅 12 分钟内有效）：");
+            sb.AppendLine($"找到 {cands.Count} 个匹配目标，回复序号立即执行（12 分钟内有效）：");
             for (int i = 0; i < _pendingCandidates.Count; i++)
                 sb.AppendLine($"  {i + 1}. {_pendingCandidates[i].DisplayText}");
-            if (_pendingCandidates.Count == 1) sb.Append("👉 你是不是要刷它？直接回复「对」或「1」立即开刷！");
+            if (_pendingCandidates.Count == 1) sb.Append("回复「1」或「确认」立即执行。");
             return sb.ToString();
         }
 
-        return $"未在配置组或全图鉴中找到「{query}」，发「找 特产」或「找 怪物」可浏览可用目标。";
+        return $"未找到目标「{query}」，发送「列出 特产」或「列出 怪物」可浏览全部可用目标。";
+    }
+
+    private async Task<string> ExecuteMultiFarmSegmentsAsync(
+        SessionSnapshot state,
+        IntentKind mode,
+        IReadOnlyList<FarmTargetSegment> segments)
+    {
+        var stages = new List<FarmStage>();
+        var skippedCooldown = new List<string>();
+        var unresolved = new List<string>();
+
+        foreach (var seg in segments.Take(6))
+        {
+            var (exact, cands) = _catalog.ResolveTarget(state.BgiRootPath, seg.TargetQuery);
+            var chosen = exact ?? (cands.Count == 1 ? cands[0] : null);
+            if (chosen == null)
+            {
+                unresolved.Add(seg.TargetQuery);
+                continue;
+            }
+            if (_settings.Current.EnableCooldownGuard)
+            {
+                var (onCd, _, _) = _cooldowns.CheckCooldown(state.CurrentAccount.AccountKey, chosen.GroupName, chosen.Category);
+                if (onCd)
+                {
+                    skippedCooldown.Add(chosen.GroupName);
+                    continue;
+                }
+            }
+            stages.Add(CommandOrchestrator.CreateStageFromTargetOption(chosen, seg.DurationMinutes, seg.TargetCount));
+        }
+
+        if (stages.Count == 0)
+        {
+            var notes = new List<string>();
+            if (skippedCooldown.Count > 0) notes.Add($"均在冷却中：{string.Join("、", skippedCooldown)}（可先「清冷却」或单独强刷）");
+            if (unresolved.Count > 0) notes.Add($"未识别：{string.Join("、", unresolved)}");
+            return "本次连刷未启动：" + string.Join("；", notes);
+        }
+
+        var plan = new FarmPlan
+        {
+            ResumeFromBreakpoint = true,
+            StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+            Stages = stages
+        };
+        var res = await _orchestrator.DispatchFarmPlanAsync(
+            plan,
+            isInterrupt: mode == IntentKind.FarmInterrupt,
+            isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
+
+        var extra = new List<string>();
+        if (skippedCooldown.Count > 0) extra.Add($"已自动跳过冷却中项：{string.Join("、", skippedCooldown)}");
+        if (unresolved.Count > 0) extra.Add($"未匹配项：{string.Join("、", unresolved)}");
+        return extra.Count > 0 ? $"{res.Message}\n（{string.Join("；", extra)}）" : res.Message;
+    }
+
+    private string HandleBrowseCatalog(string bgiRoot, string? filter)
+    {
+        var items = _catalog.FilterByCategoryOrKeyword(bgiRoot, filter);
+        if (items.Count == 0)
+        {
+            return $"目录「{filter}」暂无可用目标。若刚安装 BetterGI，可在主控台点击「同步脚本库」自动下载官方路线。";
+        }
+        _pendingCandidates = items.Take(10).ToList();
+        _pendingFarmMode = IntentKind.FarmStart;
+        _pendingDuration = 0;
+        _pendingCount = 0;
+        _pendingCooldownTarget = null;
+        _pendingCharBundle.Clear();
+        _pendingParties.Clear();
+        _lastContextAt = DateTime.Now;
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"目录「{filter}」（共 {items.Count} 项，展示前 {_pendingCandidates.Count} 项，回复序号立即执行）：");
+        for (int i = 0; i < _pendingCandidates.Count; i++)
+            sb.AppendLine($"  {i + 1}. {_pendingCandidates[i].DisplayText}");
+        return sb.ToString().TrimEnd();
     }
 
     private async Task<string> ExecuteResolvedTargetAsync(
@@ -461,9 +695,10 @@ public sealed class NaturalLanguageCommander
         IntentKind mode,
         int durationMinutes,
         int targetCount,
-        bool bypassCooldown)
+        bool bypassCooldown,
+        string? leyLineCountry = null)
     {
-        if (!bypassCooldown && _settings.Current.EnableCooldownGuard)
+        if (!bypassCooldown && _settings.Current.EnableCooldownGuard && !target.IsDomainTarget && !target.IsLeyLineTarget && !target.IsBossTarget && !target.IsJsScript && !target.IsNativeScriptGroup)
         {
             var (onCd, _, reason) = _cooldowns.CheckCooldown(state.CurrentAccount.AccountKey, target.GroupName, target.Category);
             if (onCd)
@@ -478,22 +713,12 @@ public sealed class NaturalLanguageCommander
             }
         }
 
+        var stage = CommandOrchestrator.CreateStageFromTargetOption(target, durationMinutes, targetCount, leyLineCountry: leyLineCountry);
         var plan = new FarmPlan
         {
             ResumeFromBreakpoint = true,
             StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
-            Stages = new()
-            {
-                new FarmStage
-                {
-                    GroupName = target.GroupName,
-                    SourceKey = target.SourceKey,
-                    DurationMinutes = durationMinutes,
-                    TargetItemName = targetCount > 0 ? target.GroupName : string.Empty,
-                    TargetItemCount = targetCount,
-                    RouteCount = target.EnabledPathingCount
-                }
-            }
+            Stages = new() { stage }
         };
 
         var res = await _orchestrator.DispatchFarmPlanAsync(
@@ -529,6 +754,16 @@ public sealed class NaturalLanguageCommander
 
     private async Task<string> HandleCandidateSelectionAsync(SessionSnapshot state, int oneBasedIdx)
     {
+        if (_pendingParties.Count > 0)
+        {
+            if (oneBasedIdx < 1 || oneBasedIdx > _pendingParties.Count)
+                return $"序号超出范围，请输入 1~{_pendingParties.Count}。";
+            string party = _pendingParties[oneBasedIdx - 1];
+            ClearPendingContext();
+            await SendProgressAckIfSlowAsync($"正在切换队伍【{party}】...").ConfigureAwait(false);
+            var sp = await _orchestrator.SwitchPartyAsync(party).ConfigureAwait(false);
+            return sp.Message;
+        }
         if (oneBasedIdx < 1 || oneBasedIdx > _pendingCandidates.Count)
             return $"序号超出范围，请输入 1~{_pendingCandidates.Count}。";
         var chosen = _pendingCandidates[oneBasedIdx - 1];
@@ -541,7 +776,7 @@ public sealed class NaturalLanguageCommander
     private async Task<string> HandleInventoryAsync(SessionSnapshot state, string? query)
     {
         string target = string.IsNullOrWhiteSpace(query) ? (HasFreshContext ? _lastDiscussedMaterial : string.Empty) : query.Trim();
-        if (string.IsNullOrWhiteSpace(target)) return "请告诉我你想查哪种材料库存，例如「查背包 植绒草」。";
+        if (string.IsNullOrWhiteSpace(target)) return "请指定需要盘点的材料名称，例如「查背包 植绒草」。";
         var plan = new FarmPlan
         {
             StandbyOnComplete = true,
@@ -551,10 +786,10 @@ public sealed class NaturalLanguageCommander
         return res.Message;
     }
 
-    private string HandleCharacterBuild(string bgiRoot, string charName)
+    private async Task<string> HandleCharacterBuildAsync(string bgiRoot, string charName, bool autoExecute)
     {
         var prof = CharacterMaterialCatalog.TryMatchCharacter(charName, allowLooseAlias: true);
-        if (prof == null) return $"📘 暂未收录新角色「{charName}」的突破材料表，你可以直接发「刷 特产名」或「刷 怪物名」开刷（也欢迎在 GitHub 仓库提 issue 补充这位角色）。";
+        if (prof == null) return $"暂未收录角色「{charName}」的突破材料表，可直接发送「刷 特产名」或「刷 怪物名」启动采集。";
 
         var bundle = new List<TargetOption>();
         var (sp, _) = _catalog.ResolveTarget(bgiRoot, prof.Specialty);
@@ -562,12 +797,107 @@ public sealed class NaturalLanguageCommander
         if (sp != null) bundle.Add(sp);
         if (mo != null) bundle.Add(mo);
 
+        if (autoExecute && bundle.Count > 0)
+        {
+            ClearPendingContext();
+            var stages = bundle.Select(b => new FarmStage { GroupName = b.GroupName, SourceKey = b.SourceKey, RouteCount = b.EnabledPathingCount }).ToList();
+            var res = await _orchestrator.DispatchFarmPlanAsync(new FarmPlan
+            {
+                ResumeFromBreakpoint = true,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = stages
+            }).ConfigureAwait(false);
+            return $"已启动【{prof.Name}】养成连刷（{string.Join(" → ", bundle.Select(b => b.GroupName))}）。\n{res.Message}";
+        }
+
         _pendingCharBundle = bundle;
         _pendingCharName = prof.Name;
+        _pendingParties.Clear();
         _lastDiscussedMaterial = prof.Specialty;
         _lastContextAt = DateTime.Now;
 
-        return $"📘 【{prof.Name}】（{prof.Region}）培养核心材料：\n• 突破特产：{prof.Specialty}\n• 怪物掉落：{prof.MonsterDrop}\n👉 直接回复「全刷」或「行」可一键先刷特产再刷怪物！";
+        return $"【{prof.Name}】（{prof.Region}）核心养成素材：\n• 突破特产：{prof.Specialty}\n• 怪物掉落：{prof.MonsterDrop}\n回复「全刷」或「行」一键连刷（下次可直接发「直接养 {prof.Name}」免确认启动）。";
+    }
+
+    /// <summary>
+    /// 智能兜底处理器：支持裸发材料名/角色名自动识别、空队名交互选队、查询版本等，减少无效“没听懂”回复。
+    /// </summary>
+    private async Task<string> HandleSmartUnknownFallbackAsync(SessionSnapshot state, string rawInput)
+    {
+        string text = (rawInput ?? string.Empty).Trim(' ', '，', ',', '。', '!', '！', '?', '？');
+        if (string.IsNullOrWhiteSpace(text)) return BuildContextualMenu(state);
+
+        // 1. 只发了「换队 / 切队」没带队名 -> 自动列出本号保存的队伍，回复序号一键切队
+        if (text is "换队" or "切队" or "切换队伍" or "换队伍")
+        {
+            var pref = _settings.Current.TryGetAccountPreference(state.CurrentAccount.AccountKey);
+            var list = new List<(string Role, string Name)>();
+            if (!string.IsNullOrWhiteSpace(pref?.MiningPartyName)) list.Add(("采矿队", pref!.MiningPartyName));
+            if (!string.IsNullOrWhiteSpace(pref?.CombatPartyName)) list.Add(("战斗队", pref!.CombatPartyName));
+            if (!string.IsNullOrWhiteSpace(pref?.GatherPartyName)) list.Add(("采集队", pref!.GatherPartyName));
+            if (list.Count == 0)
+                return "当前账号尚未配置常用队伍。发送「换队 队伍名」可直接切换，或发「设置挖矿队 队伍名」保存常用队。";
+
+            _pendingParties = list.Select(x => x.Name).ToList();
+            _pendingCandidates.Clear();
+            _pendingCharBundle.Clear();
+            _pendingCooldownTarget = null;
+            _lastContextAt = DateTime.Now;
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"当前账号【{state.CurrentAccount.DisplayLabel}】已保存队伍，回复序号直接切换：");
+            for (int i = 0; i < list.Count; i++)
+                sb.AppendLine($"  {i + 1}. {list[i].Role}：{list[i].Name}");
+            return sb.ToString().TrimEnd();
+        }
+
+        // 2. 手机查询当前版本信息
+        if (text is "版本" or "版本号" or "检查更新" or "查版本")
+        {
+            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "2.3.0";
+            return $"当前版本：BetterGI Companion v{ver}\n已启用启动及每 6 小时自动检查更新（开源仓库：{_settings.Current.UpdateRepoOwnerAndName}）。";
+        }
+
+        // 3. 裸发已知角色名（如直接发「阿罗夏」「龙王」）-> 直接给出养成材料并可回复确认开刷
+        if (text.Length is >= 2 and <= 6 && !text.Contains("什么") && !text.Contains("怎么"))
+        {
+            var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: true);
+            if (ch != null)
+            {
+                return await HandleCharacterBuildAsync(state.BgiRootPath, ch.Name, autoExecute: false).ConfigureAwait(false);
+            }
+
+            // 4. 裸发已知材料/怪物/矿石/配置组名（如直接发「慕风蘑菇」「水晶块」）-> 智能推荐一键开刷
+            var (exact, cands) = _catalog.ResolveTarget(state.BgiRootPath, text);
+            var hitList = exact != null ? new List<TargetOption> { exact } : cands.Take(5).ToList();
+            if (hitList.Count > 0)
+            {
+                _pendingCandidates = hitList;
+                _pendingFarmMode = IntentKind.FarmStart;
+                _pendingDuration = 0;
+                _pendingCount = 0;
+                _pendingCooldownTarget = null;
+                _pendingCharBundle.Clear();
+                _pendingParties.Clear();
+                _lastContextAt = DateTime.Now;
+
+                var sb = new StringBuilder();
+                if (hitList.Count == 1)
+                {
+                    sb.AppendLine($"识别到目标：{hitList[0].DisplayText}");
+                    sb.Append("回复「1」或「确认」立即执行；如需排队请发「排队 " + hitList[0].GroupName + "」。");
+                }
+                else
+                {
+                    sb.AppendLine($"识别到 {hitList.Count} 个相关目标，回复序号立即执行：");
+                    for (int i = 0; i < hitList.Count; i++)
+                        sb.AppendLine($"  {i + 1}. {hitList[i].DisplayText}");
+                }
+                return sb.ToString();
+            }
+        }
+
+        return "未识别该指令。常用指令：「状态」「截屏」「刷 慕风蘑菇 和 风车菊」「直接养 阿罗夏」「换队 队伍名」「换号」，发送「菜单」查看完整说明。";
     }
 
     private FarmPlan? ResolvePlanFromSlots(string bgiRoot, ExtractedSlots slots, out string? unresolvedNote)
@@ -593,7 +923,7 @@ public sealed class NaturalLanguageCommander
         {
             ResumeFromBreakpoint = true,
             StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
-            Stages = new() { new() { GroupName = exact.GroupName, SourceKey = exact.SourceKey, DurationMinutes = slots.DurationMinutes, TargetItemCount = slots.TargetCount, RouteCount = exact.EnabledPathingCount } }
+            Stages = new() { CommandOrchestrator.CreateStageFromTargetOption(exact, slots.DurationMinutes, slots.TargetCount, leyLineCountry: slots.LeyLineCountry) }
         };
     }
 
@@ -656,55 +986,27 @@ public sealed class NaturalLanguageCommander
     }
 
     /// <summary>
-    /// 手机端发送任意指令后自动附带的「当前已刷进度与内容速览」，让玩家每次操作完立刻一眼看到刷了多少东西！
+    /// 紧凑 2 行当前进度与收获附注（清晰可读、不刷屏）
     /// </summary>
     private static string AppendFarmedProgressSummary(string replyText, SessionSnapshot before, SessionSnapshot after)
     {
         if (string.IsNullOrWhiteSpace(replyText)) return replyText;
-        if (replyText.Contains("挂机实况", StringComparison.Ordinal) || replyText.Contains("当前已刷进度与内容", StringComparison.Ordinal))
+        if (replyText.Contains("挂机实况", StringComparison.Ordinal) || replyText.Contains("当前进度：", StringComparison.Ordinal))
             return replyText;
 
-        // 若刚执行完换号导致本次基线刚重置，用切换前刚统计到的本次收获兜底展示，避免成果“瞬间变 0”
         var s = after;
         var sessionLootSource = after.SessionTotalLootCount > 0 ? after : before;
-
-        var sb = new StringBuilder();
-        sb.AppendLine(replyText.TrimEnd());
-        sb.AppendLine("──────────────");
-        sb.AppendLine("📦 当前已刷进度与内容：");
 
         string prog = s.TotalTasks > 0
             ? $"{s.GroupName}（{s.CompletedTasks}/{s.TotalTasks}，{s.ProgressPercent:F0}%）"
             : $"{s.GroupName}（{s.PhaseDisplayName}）";
-        if (s.SessionStartTime.HasValue && s.EffectiveElapsedSeconds >= 60)
-        {
-            var ts = TimeSpan.FromSeconds(s.EffectiveElapsedSeconds);
-            string elapsed = ts.TotalHours >= 1 ? $"{(int)ts.TotalHours}h{ts.Minutes}m" : $"{(int)ts.TotalMinutes}分钟";
-            prog += $"｜耗时 {elapsed}";
-        }
-        sb.AppendLine($"• 进度：{prog}");
 
-        if (sessionLootSource.SessionTotalLootCount > 0)
-        {
-            string label = ReferenceEquals(sessionLootSource, before) && after.SessionTotalLootCount == 0 ? "切换前本次已刷" : "本次已刷";
-            string bonusPart = sessionLootSource.SessionNahidaBonusCount > 0 ? $"，含草神补录 +{sessionLootSource.SessionNahidaBonusCount}" : "";
-            sb.AppendLine($"• {label}：{sessionLootSource.SessionTotalLootCount} 件{bonusPart}（{FormatLootTopList(sessionLootSource.SessionLoot, 6)}）");
-        }
-        else
-        {
-            sb.AppendLine("• 本次已刷：暂无拾取");
-        }
+        string bonusPart = sessionLootSource.SessionNahidaBonusCount > 0 ? $"，含草神补录 +{sessionLootSource.SessionNahidaBonusCount}" : "";
+        string lootSummary = sessionLootSource.SessionTotalLootCount > 0
+            ? $"本次 {sessionLootSource.SessionTotalLootCount} 件{bonusPart}（{FormatLootTopList(sessionLootSource.SessionLoot, 4)}）｜今日 {s.AccountTodayTotalLootCount} 件"
+            : $"本次暂无拾取｜今日 {s.AccountTodayTotalLootCount} 件";
 
-        if (s.AccountTodayTotalLootCount > 0)
-        {
-            sb.AppendLine($"• 今日累计：{s.AccountTodayTotalLootCount} 件（{FormatLootTopList(s.AccountTodayLoot, 6)}）");
-        }
-        else
-        {
-            sb.AppendLine("• 今日累计：0 件");
-        }
-
-        return sb.ToString().TrimEnd();
+        return $"{replyText.TrimEnd()}\n—\n当前进度：{prog}\n收获概览：{lootSummary}";
     }
 
     private static string FormatLootTopList(IReadOnlyList<LootEntry> items, int maxItems)
@@ -748,32 +1050,35 @@ public sealed class NaturalLanguageCommander
     internal static string BuildContextualMenu(SessionSnapshot s)
     {
         string accLabel = string.IsNullOrWhiteSpace(s.CurrentAccount.DisplayLabel) ? "默认账号" : s.CurrentAccount.DisplayLabel;
-        return $"📖 BetterGI Companion v2.2 全功能口令手册\n" +
-               $"当前：{s.PhaseDisplayName} · {accLabel}\n\n" +
-               "① 看状态与收获\n" +
-               "• 「状态」「截屏」「今天 慕风蘑菇 刷了几个」\n" +
-               "• 「战斗方案」「查配队」「体检」\n\n" +
-               "② 刷材料 · 限时限量 · 插队排队\n" +
-               "• 「刷 慕风蘑菇」「刷 水晶块 30分钟」「刷 晶蝶 50个」\n" +
-               "• 「插队 风车菊」（先刷完再自动续跑原任务）\n" +
-               "• 「排队 钩钩果」「跳过」「撤回」「列出 特产」\n\n" +
-               "③ 角色养成 · 反查用途 · 查背包\n" +
-               "• 「养 阿罗夏」（自动查特产+怪物一键连刷）\n" +
-               "• 「谁用 植绒草」「查背包 植绒草 慕风蘑菇」\n\n" +
-               "④ 自动切队与分号草神偏好（按号隔离）\n" +
-               "• 「换队 队伍名」「设置挖矿队 挖矿队」「设置打怪队 主力队」「设置采集队 草神队」\n" +
-               "• 「本号有草神」「本号无草神」「朋友没草神」\n\n" +
-               "⑤ 暂停控制 · 定时闹钟 · 刷完关机\n" +
-               "• 「暂停」「继续」「停止」「跑完停」\n" +
-               "• 「30分钟后暂停」「取消定时」\n" +
-               "• 「刷完关机」「刷完休眠」「取消关机」\n\n" +
-               "⑥ 多号免密与防顶号\n" +
-               "• 「账号」「换号」「切号 朋友 刷 植绒草」\n" +
-               "• 「我要上线」「空号待命」（关游戏防顶号）「换回我的号」\n\n" +
-               "⑦ 一条龙 · 独立任务 · 冷却防白跑\n" +
-               "• 「一条龙」「自动秘境」「自动伐木」「自动钓鱼」\n" +
-               "• 「冷却」「清冷却 慕风蘑菇」\n" +
-               "💡 不会记口令也没关系，直接说大白话也能听懂！";
+        return $"BetterGI Companion v3.0 指令手册\n" +
+               $"当前状态：{s.PhaseDisplayName} · {accLabel}\n\n" +
+               "1. 状态与统计\n" +
+               "• 状态 / 截屏 / 今天 慕风蘑菇 刷了几个\n" +
+               "• 今日秘境 / 战斗方案 / 查配队 / 体检\n\n" +
+               "2. 秘境副本、地脉与首领（默认严守绝不消耗脆弱树脂）\n" +
+               "• 刷 虹灵的净土 4次 / 刷 仆人圣遗物 / 打 公平 天赋本\n" +
+               "• 刷 摩拉花 4次 / 刷 经验花 / 刷 璃月 摩拉花\n" +
+               "• 打 水形幻人 2次 / 打幽境危战 / 领历练点 / 一条龙\n\n" +
+               "3. 大世界采集、连刷与原生 JS 脚本\n" +
+               "• 刷 慕风蘑菇 / 刷 水晶块 30分钟 / 刷 晶蝶 50个\n" +
+               "• 刷 慕风蘑菇 和 风车菊 / 先刷 虹灵的净土 4次 再刷 植绒草\n" +
+               "• 跑 尘歌壶洞天百宝购买 / 列出 秘境 / 列出 脚本 / 列出 特产\n" +
+               "• 插队 风车菊 / 排队 钩钩果 / 跳过 / 撤回\n\n" +
+               "4. 角色养成与背包盘点\n" +
+               "• 养 阿罗夏（查看材料）/ 直接养 阿罗夏（一键连刷）\n" +
+               "• 谁用 植绒草 / 查背包 植绒草\n\n" +
+               "5. 分账号 6 场景队伍与草神路线\n" +
+               "• 换队 / 换队 队伍名 / 查配队\n" +
+               "• 设置挖矿队 / 设置打怪队 / 设置采集队 / 设置秘境队 / 设置首领队 / 设置好感队\n" +
+               "• 本号有草神 / 本号无草神 / 朋友没草神\n\n" +
+               "6. 多账号免密切换与全号巡航\n" +
+               "• 账号 / 换号 / 切号 朋友 刷 植绒草\n" +
+               "• 全号清日常 / 全号清体力 / 全号清日常完后关机 / 取消巡航\n" +
+               "• 我要上线 / 空号待命 / 换回我的号\n\n" +
+               "7. 流程控制、冷却与电源\n" +
+               "• 暂停 / 继续 / 停止 / 跑完停 / 冷却 / 清冷却\n" +
+               "• 30分钟后暂停 / 每30分钟汇报 / 刷完关机 / 取消关机\n" +
+               "提示：支持语音错别字自动纠错，直接发送材料/秘境/角色名也可自动识别。";
     }
 
     private string? TryHandleAccountPrefShortcut(string? rawMessage, SessionSnapshot state)
@@ -783,17 +1088,24 @@ public sealed class NaturalLanguageCommander
         string curKey = state.CurrentAccount.AccountKey;
         string curLabel = state.CurrentAccount.DisplayLabel;
 
-        // 1. 查看当前账号配队与草神设置
+        // 1. 查看当前账号 6 场景配队与草神设置
         if (msg is "查配队" or "查看配队" or "查看本号配置" or "本号配置" or "配队配置")
         {
             var p = _settings.Current.TryGetAccountPreference(curKey);
             bool nahida = p?.HasNahida ?? NahidaBagSyncAdvisor.HasNahidaInParty(state.DetectedPartyMembers);
-            return $"🧭 当前账号【{curLabel}】刷图偏好：\n" +
+            string CombatFallback(string? specific, string? fallback, string fbName) =>
+                !string.IsNullOrWhiteSpace(specific) ? specific :
+                (!string.IsNullOrWhiteSpace(fallback) ? $"未单独设（自动继承{fbName}：{fallback}）" : "未设置");
+
+            return $"当前账号【{curLabel}】6 场景刷图与配队设置：\n" +
                    $"• 草神路线：{(nahida ? "有草神（优先草神高效路线）" : "无草神（优先无草神通用路线）")}\n" +
-                   $"• 挖矿自动切队：{(string.IsNullOrWhiteSpace(p?.MiningPartyName) ? "未设置" : p.MiningPartyName)}\n" +
-                   $"• 打怪自动切队：{(string.IsNullOrWhiteSpace(p?.CombatPartyName) ? "未设置" : p.CombatPartyName)}\n" +
-                   $"• 采花自动切队：{(string.IsNullOrWhiteSpace(p?.GatherPartyName) ? "未设置" : p.GatherPartyName)}\n" +
-                   "👉 发送「本号无草神」「设置挖矿队 队伍名」「设置打怪队 队伍名」「设置采集队 队伍名」可随时修改！";
+                   $"• 采矿队伍：{(string.IsNullOrWhiteSpace(p?.MiningPartyName) ? "未设置" : p.MiningPartyName)}\n" +
+                   $"• 大世界战斗队：{(string.IsNullOrWhiteSpace(p?.CombatPartyName) ? "未设置" : p.CombatPartyName)}\n" +
+                   $"• 特产采集队：{(string.IsNullOrWhiteSpace(p?.GatherPartyName) ? "未设置" : p.GatherPartyName)}\n" +
+                   $"• 秘境主力队：{CombatFallback(p?.DomainPartyName, p?.CombatPartyName, "战斗队")}\n" +
+                   $"• 首领攻坚队：{CombatFallback(p?.BossPartyName, !string.IsNullOrWhiteSpace(p?.DomainPartyName) ? p.DomainPartyName : p?.CombatPartyName, !string.IsNullOrWhiteSpace(p?.DomainPartyName) ? "秘境队" : "战斗队")}\n" +
+                   $"• 地脉好感队：{(string.IsNullOrWhiteSpace(p?.FriendshipPartyName) ? "未设置" : p.FriendshipPartyName)}\n" +
+                   "发送「设置秘境队 队名」「设置首领队 队名」「设置好感队 队名」「设置挖矿队 队名」「本号无草神」可随时调整。";
         }
 
         // 2. 设置有无草神（支持「本号无草神」「朋友没草神」「自己有草神」等）
@@ -819,20 +1131,20 @@ public sealed class NaturalLanguageCommander
             }
 
             if (string.IsNullOrWhiteSpace(targetKey) || targetKey == "default")
-                return "⚠️ 暂未识别到具体账号 UID，请先进入一次游戏大世界后再设置本号草神偏好。";
+                return "暂未识别到具体账号 UID，请先进入一次游戏大世界后再设置草神偏好。";
 
             var pref = _settings.Current.GetOrCreateAccountPreference(targetKey);
             pref.HasNahida = hasNahida;
             _settings.Save();
             return hasNahida
-                ? $"✅ 已保存：账号【{targetLabel}】标记为「有草神」，后续将优先选用草神高效路线并自动按背包差值补录数量！"
-                : $"✅ 已保存：账号【{targetLabel}】标记为「无草神」，后续刷特产将自动避开草神专属路线、优先选用无草神通用路线！";
+                ? $"已保存：账号【{targetLabel}】标记为「有草神」，后续将优先选用草神路线并自动按背包差值补录数量。"
+                : $"已保存：账号【{targetLabel}】标记为「无草神」，后续刷特产将自动避开草神专属路线、优先选用无草神通用路线。";
         }
 
-        // 3. 设置/清空 挖矿队 / 打怪队 / 采集队（兼容逗号/冒号/空格分隔，统一清洗标点）
+        // 3. 设置/清空 6 场景自动切队（采矿 / 战斗 / 采集 / 秘境 / 首领 / 地脉好感）
         var partyMatch = System.Text.RegularExpressions.Regex.Match(
             msg,
-            @"^(?<act>设置|修改|绑定|清空|取消)?(?:本号|当前号?)?(?<role>挖矿|采矿|矿石|打怪|战斗|打架|锄地|采花|采集|特产)队(?:伍)?[\s,，、:：\-—]*(?:为|设为|改成|是)?[\s,，、:：\-—]*(?<name>.*)$");
+            @"^(?<act>设置|修改|绑定|清空|取消)?(?:本号|当前号?)?(?<role>挖矿|采矿|矿石|打怪|战斗|打架|锄地|采花|采集|特产|秘境|副本|圣遗物|首领|BOSS|boss|攻坚|好感|地脉好感|地脉)队(?:伍)?[\s,，、:：\-—]*(?:为|设为|改成|是)?[\s,，、:：\-—]*(?<name>.*)$");
         if (partyMatch.Success)
         {
             string act = partyMatch.Groups["act"].Value;
@@ -841,19 +1153,22 @@ public sealed class NaturalLanguageCommander
             bool isClear = act is "清空" or "取消" || partyName is "无" or "空" or "不换" or "取消";
             if (!isClear && string.IsNullOrWhiteSpace(partyName)) return null;
             if (string.IsNullOrWhiteSpace(curKey) || curKey == "default")
-                return "⚠️ 暂未识别到具体账号 UID，请先进入一次游戏大世界后再设置队伍。";
+                return "暂未识别到具体账号 UID，请先进入一次游戏大世界后再设置队伍。";
 
             var pref = _settings.Current.GetOrCreateAccountPreference(curKey);
             string finalName = isClear ? string.Empty : partyName;
             string roleTitle;
-            if (role is "挖矿" or "采矿" or "矿石") { pref.MiningPartyName = finalName; roleTitle = "挖矿"; }
-            else if (role is "打怪" or "战斗" or "打架" or "锄地") { pref.CombatPartyName = finalName; roleTitle = "打怪/秘境"; }
-            else { pref.GatherPartyName = finalName; roleTitle = "采花/特产"; }
+            if (role is "挖矿" or "采矿" or "矿石") { pref.MiningPartyName = finalName; roleTitle = "采矿"; }
+            else if (role is "打怪" or "战斗" or "打架" or "锄地") { pref.CombatPartyName = finalName; roleTitle = "大世界战斗"; }
+            else if (role is "秘境" or "副本" or "圣遗物") { pref.DomainPartyName = finalName; roleTitle = "秘境副本"; }
+            else if (role is "首领" or "BOSS" or "boss" or "攻坚") { pref.BossPartyName = finalName; roleTitle = "首领 BOSS"; }
+            else if (role is "好感" or "地脉好感" or "地脉") { pref.FriendshipPartyName = finalName; roleTitle = "地脉好感"; }
+            else { pref.GatherPartyName = finalName; roleTitle = "特产采集"; }
 
             _settings.Save();
             return isClear
-                ? $"✅ 已清空账号【{curLabel}】的{roleTitle}自动切队设置。"
-                : $"✅ 已为账号【{curLabel}】保存：{roleTitle}任务自动切到队伍【{finalName}】！（连刷不同任务时会自动切换）";
+                ? $"已清空账号【{curLabel}】的{roleTitle}自动切队设置。"
+                : $"已为账号【{curLabel}】保存：{roleTitle}任务自动切换至队伍【{finalName}】。";
         }
 
         return null;
@@ -875,13 +1190,14 @@ public sealed class NaturalLanguageCommander
         return set.ToList();
     }
 
-    private bool HasAnyPending() => _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0;
+    private bool HasAnyPending() => _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0 || _pendingParties.Count > 0;
 
     private void ClearPendingContext()
     {
         _pendingCooldownTarget = null;
         _pendingCandidates.Clear();
         _pendingCharBundle.Clear();
+        _pendingParties.Clear();
         _pendingCharName = string.Empty;
         _lastContextAt = DateTime.MinValue;
     }
@@ -890,5 +1206,63 @@ public sealed class NaturalLanguageCommander
     {
         var cb = _progressAck.Value;
         if (cb != null) try { await cb(msg).ConfigureAwait(false); } catch { }
+    }
+
+    private void RecordConversationTurn(string userMsg, string? assistantReply)
+    {
+        if (!string.IsNullOrWhiteSpace(userMsg))
+            _recentHistory.Add(("user", userMsg.Trim()));
+        if (!string.IsNullOrWhiteSpace(assistantReply))
+            _recentHistory.Add(("assistant", assistantReply.Trim()));
+        while (_recentHistory.Count > 12) _recentHistory.RemoveAt(0);
+    }
+
+    private AiAgentContext BuildAiAgentContext(SessionSnapshot snap)
+    {
+        var pref = _settings.Current.TryGetAccountPreference(snap.CurrentAccount.AccountKey);
+        var parts = new List<string>();
+        if (pref != null)
+        {
+            if (pref.HasNahida.HasValue) parts.Add(pref.HasNahida.Value ? "有草神" : "无草神");
+            if (!string.IsNullOrWhiteSpace(pref.MiningPartyName)) parts.Add($"采矿:{pref.MiningPartyName}");
+            if (!string.IsNullOrWhiteSpace(pref.CombatPartyName)) parts.Add($"战斗:{pref.CombatPartyName}");
+            if (!string.IsNullOrWhiteSpace(pref.GatherPartyName)) parts.Add($"采集:{pref.GatherPartyName}");
+            if (!string.IsNullOrWhiteSpace(pref.DomainPartyName)) parts.Add($"秘境:{pref.DomainPartyName}");
+            if (!string.IsNullOrWhiteSpace(pref.BossPartyName)) parts.Add($"首领:{pref.BossPartyName}");
+            if (!string.IsNullOrWhiteSpace(pref.FriendshipPartyName)) parts.Add($"好感:{pref.FriendshipPartyName}");
+        }
+        var cooldowns = _cooldowns.GetActiveCooldowns(snap.CurrentAccount.AccountKey)
+            .Select(c => $"{c.GroupName}(剩{c.RemainingText})")
+            .ToList();
+        return new AiAgentContext(
+            _recentHistory.ToList(),
+            GenshinKnowledgeGraph.GetTodayOpenSummary().Replace("\n", " | "),
+            parts.Count > 0 ? string.Join("，", parts) : "未单独配置（自动继承当前队伍）",
+            cooldowns);
+    }
+
+    private static List<string> SelectMostRelevantTargetsForAi(string userMsg, IReadOnlyList<TargetOption> all, int maxCount)
+    {
+        if (all.Count == 0) return new List<string>();
+        var ranked = all
+            .Select(t =>
+            {
+                double score = ChineseFuzzyMatcher.ComputeSimilarity(userMsg, t.GroupName);
+                foreach (string a in t.SearchAliases)
+                {
+                    if (!string.IsNullOrWhiteSpace(a) && userMsg.Contains(a, StringComparison.OrdinalIgnoreCase))
+                        score = Math.Max(score, 0.95);
+                    else
+                        score = Math.Max(score, ChineseFuzzyMatcher.ComputeSimilarity(userMsg, a));
+                }
+                if (t.IsUserScriptGroup || t.IsDomainTarget || t.IsLeyLineTarget) score += 0.05;
+                return (Name: t.GroupName, Score: score);
+            })
+            .OrderByDescending(x => x.Score)
+            .Select(x => x.Name)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(maxCount)
+            .ToList();
+        return ranked;
     }
 }

@@ -48,19 +48,60 @@ public sealed partial class SchedulerViewModel : ObservableObject
     // 软件自带脚本 & 官方路线库一键装齐状态
     [ObservableProperty] private bool _needsScriptRepoSync;
     [ObservableProperty] private bool _isSyncingScriptRepo;
-    [ObservableProperty] private string _syncScriptRepoBtnText = "一键下载/更新脚本库";
+    [ObservableProperty] private string _syncScriptRepoBtnText = "同步脚本库";
     [ObservableProperty] private string _scriptRepoStatusBadge = string.Empty;
 
-    // 当前账号专属队伍与草神偏好（严格按号隔离 + 醒目展示已生效状态！）
+    // 顶部 3 切页分段导航（0=排班队列, 1=预设方案, 2=队伍与策略）
+    [ObservableProperty] private int _selectedSubTab;
+    public bool IsSubTab0 => SelectedSubTab == 0;
+    public bool IsSubTab1 => SelectedSubTab == 1;
+    public bool IsSubTab2 => SelectedSubTab == 2;
+
+    partial void OnSelectedSubTabChanged(int value)
+    {
+        OnPropertyChanged(nameof(IsSubTab0));
+        OnPropertyChanged(nameof(IsSubTab1));
+        OnPropertyChanged(nameof(IsSubTab2));
+    }
+
+    [RelayCommand]
+    private void SelectSubTab(string indexStr)
+    {
+        if (int.TryParse(indexStr, out int idx)) SelectedSubTab = Math.Clamp(idx, 0, 2);
+    }
+
+    [RelayCommand]
+    private void MoveStageUp(FarmStage? stage)
+    {
+        if (stage == null) return;
+        int idx = PlannedStages.IndexOf(stage);
+        if (idx > 0) PlannedStages.Move(idx, idx - 1);
+    }
+
+    [RelayCommand]
+    private void MoveStageDown(FarmStage? stage)
+    {
+        if (stage == null) return;
+        int idx = PlannedStages.IndexOf(stage);
+        if (idx >= 0 && idx < PlannedStages.Count - 1) PlannedStages.Move(idx, idx + 1);
+    }
+
+    // 当前账号专属 6 场景队伍与草神偏好（严格按号隔离 + 留空自动优雅继承！）
     private string _boundAccountKey = string.Empty;
     [ObservableProperty] private string _currentAccountPrefTitle = "正在配置：当前账号";
     [ObservableProperty] private bool _accountHasNahida;
     [ObservableProperty] private string _accountMiningParty = string.Empty;
     [ObservableProperty] private string _accountCombatParty = string.Empty;
     [ObservableProperty] private string _accountGatherParty = string.Empty;
-    [ObservableProperty] private string _accountPrefActiveSummary = "尚未配置自动切队（填好游戏里的队伍名并点「保存本号配置」即可生效）";
+    [ObservableProperty] private string _accountDomainParty = string.Empty;
+    [ObservableProperty] private string _accountBossParty = string.Empty;
+    [ObservableProperty] private string _accountFriendshipParty = string.Empty;
+    [ObservableProperty] private string _accountPrefActiveSummary = "未配置自动切队（可在「队伍与战斗策略」中设置）";
 
-    public IReadOnlyList<string> Categories { get; } = new[] { "全部", "配置组", "地方特产", "敌人与魔物", "矿物", "食材与炼金", "锄地专区" };
+    public IReadOnlyList<string> Categories { get; } = new[]
+    {
+        "全部", "配置组", "秘境副本", "地脉与首领", "JS脚本", "地方特产", "敌人与魔物", "矿物", "食材与炼金", "锄地专区"
+    };
     public IReadOnlyList<WorkflowPreset> Presets => BuiltInWorkflowPresets.All;
 
     public ObservableCollection<TargetOption> FilteredTargets { get; } = new();
@@ -177,19 +218,25 @@ public sealed partial class SchedulerViewModel : ObservableObject
         AccountMiningParty = pref?.MiningPartyName ?? string.Empty;
         AccountCombatParty = pref?.CombatPartyName ?? string.Empty;
         AccountGatherParty = pref?.GatherPartyName ?? string.Empty;
+        AccountDomainParty = pref?.DomainPartyName ?? string.Empty;
+        AccountBossParty = pref?.BossPartyName ?? string.Empty;
+        AccountFriendshipParty = pref?.FriendshipPartyName ?? string.Empty;
         RebuildAccountPrefSummary(acc.DisplayLabel, pref);
     }
 
     private void RebuildAccountPrefSummary(string accountLabel, AccountFarmPreference? pref)
     {
         bool hasNahida = pref?.HasNahida ?? NahidaBagSyncAdvisor.HasNahidaInParty(_orchestrator.CurrentSnapshot.DetectedPartyMembers);
-        string nahidaText = hasNahida ? "有草神（优先草神路线）" : "无草神（自动避开草神专属路线）";
+        string nahidaText = hasNahida ? "有草神" : "无草神";
         var parts = new List<string> { nahidaText };
-        if (!string.IsNullOrWhiteSpace(pref?.MiningPartyName)) parts.Add($"挖矿→{pref.MiningPartyName}");
-        if (!string.IsNullOrWhiteSpace(pref?.CombatPartyName)) parts.Add($"打怪→{pref.CombatPartyName}");
-        if (!string.IsNullOrWhiteSpace(pref?.GatherPartyName)) parts.Add($"采花→{pref.GatherPartyName}");
-        if (parts.Count == 1) parts.Add("未设置自动切队（将保持游戏当前队伍）");
-        AccountPrefActiveSummary = $"✅ 当前已为【{accountLabel}】生效：{string.Join(" · ", parts)}";
+        if (!string.IsNullOrWhiteSpace(pref?.MiningPartyName)) parts.Add($"采矿:{pref.MiningPartyName}");
+        if (!string.IsNullOrWhiteSpace(pref?.CombatPartyName)) parts.Add($"战斗:{pref.CombatPartyName}");
+        if (!string.IsNullOrWhiteSpace(pref?.GatherPartyName)) parts.Add($"采集:{pref.GatherPartyName}");
+        if (!string.IsNullOrWhiteSpace(pref?.DomainPartyName)) parts.Add($"秘境:{pref.DomainPartyName}");
+        if (!string.IsNullOrWhiteSpace(pref?.BossPartyName)) parts.Add($"首领:{pref.BossPartyName}");
+        if (!string.IsNullOrWhiteSpace(pref?.FriendshipPartyName)) parts.Add($"好感:{pref.FriendshipPartyName}");
+        if (parts.Count == 1) parts.Add("保持当前队伍");
+        AccountPrefActiveSummary = $"{accountLabel}：{string.Join(" · ", parts)}";
     }
 
     [RelayCommand]
@@ -202,12 +249,18 @@ public sealed partial class SchedulerViewModel : ObservableObject
         pref.MiningPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountMiningParty);
         pref.CombatPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountCombatParty);
         pref.GatherPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountGatherParty);
+        pref.DomainPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountDomainParty);
+        pref.BossPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountBossParty);
+        pref.FriendshipPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(AccountFriendshipParty);
         AccountMiningParty = pref.MiningPartyName;
         AccountCombatParty = pref.CombatPartyName;
         AccountGatherParty = pref.GatherPartyName;
+        AccountDomainParty = pref.DomainPartyName;
+        AccountBossParty = pref.BossPartyName;
+        AccountFriendshipParty = pref.FriendshipPartyName;
         _settings.Save();
         RebuildAccountPrefSummary(acc.DisplayLabel, pref);
-        Notify($"✅ 已保存账号【{acc.DisplayLabel}】的队伍与草神偏好！之后连刷挖矿/打怪/采花时会自动按这里配置的队伍切换（并仅对该账号生效，不会影响其他账号）。");
+        Notify($"已保存账号【{acc.DisplayLabel}】的 6 场景队伍与草神路线配置（仅对该账号生效）。");
     }
 
     private void LoadSavedPlanIfPresent()
@@ -233,7 +286,9 @@ public sealed partial class SchedulerViewModel : ObservableObject
         IEnumerable<TargetOption> query = _allTargets;
 
         if (SelectedCategory == "配置组")
-            query = query.Where(t => !t.IsCatalogEntry);
+            query = query.Where(t => t.IsUserScriptGroup);
+        else if (SelectedCategory == "JS脚本")
+            query = query.Where(t => t.IsJsScript || t.IsNativeScriptGroup);
         else if (SelectedCategory != "全部")
             query = query.Where(t => t.Category.Contains(SelectedCategory, StringComparison.OrdinalIgnoreCase));
 
@@ -265,26 +320,15 @@ public sealed partial class SchedulerViewModel : ObservableObject
     [RelayCommand]
     private async Task StartSelectedImmediatelyAsync()
     {
-        if (SelectedTarget == null) { Notify("请先在左侧列表里点一下你想刷的材料或怪物。"); return; }
+        if (SelectedTarget == null) { Notify("请先在左侧列表选择一个目标。"); return; }
+        var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {
             ResumeFromBreakpoint = ResumeFromBreakpoint,
             StandbyOnComplete = StandbyOnComplete,
-            Stages = new()
-            {
-                new FarmStage
-                {
-                    GroupName = SelectedTarget.GroupName,
-                    SourceKey = SelectedTarget.SourceKey,
-                    DurationMinutes = Math.Max(0, StageDurationMinutes),
-                    TargetItemName = StageTargetCount > 0 ? SelectedTarget.GroupName : string.Empty,
-                    TargetItemCount = Math.Max(0, StageTargetCount),
-                    PartyName = (StagePartyName ?? string.Empty).Trim(),
-                    RouteCount = SelectedTarget.EnabledPathingCount
-                }
-            }
+            Stages = new() { stage }
         };
-        Notify($"正在启动刷取【{SelectedTarget.GroupName}】...");
+        Notify($"正在启动执行【{SelectedTarget.GroupName}】...");
         var r = await _orchestrator.DispatchFarmPlanAsync(plan);
         Notify(r.Message);
     }
@@ -292,17 +336,13 @@ public sealed partial class SchedulerViewModel : ObservableObject
     [RelayCommand]
     private void AddSelectedToPlan()
     {
-        if (SelectedTarget == null) { Notify("请先从左侧列表选择一个刷取目标。"); return; }
-        PlannedStages.Add(new FarmStage
+        if (SelectedTarget == null) { Notify("请先从左侧列表选择一个执行目标。"); return; }
+        if (SelectedTarget.IsNativeScriptGroup || SelectedTarget.IsJsScript)
         {
-            GroupName = SelectedTarget.GroupName,
-            SourceKey = SelectedTarget.SourceKey,
-            DurationMinutes = Math.Max(0, StageDurationMinutes),
-            TargetItemName = StageTargetCount > 0 ? SelectedTarget.GroupName : string.Empty,
-            TargetItemCount = Math.Max(0, StageTargetCount),
-            PartyName = (StagePartyName ?? string.Empty).Trim(),
-            RouteCount = SelectedTarget.EnabledPathingCount
-        });
+            Notify("含 JS 的原生配置组/独立 JS 脚本由 BetterGI 原生调度器直启，请直接点击「立即执行」。");
+            return;
+        }
+        PlannedStages.Add(CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName));
         Notify($"已加入排班队列：【{SelectedTarget.GroupName}】");
     }
 
@@ -337,23 +377,12 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private async Task InterruptWithSelectedAsync()
     {
         if (SelectedTarget == null) { Notify("请先选择一个要插队的目标。"); return; }
+        var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {
             ResumeFromBreakpoint = true,
             StandbyOnComplete = StandbyOnComplete,
-            Stages = new()
-            {
-                new FarmStage
-                {
-                    GroupName = SelectedTarget.GroupName,
-                    SourceKey = SelectedTarget.SourceKey,
-                    DurationMinutes = Math.Max(0, StageDurationMinutes),
-                    TargetItemName = StageTargetCount > 0 ? SelectedTarget.GroupName : string.Empty,
-                    TargetItemCount = Math.Max(0, StageTargetCount),
-                    PartyName = (StagePartyName ?? string.Empty).Trim(),
-                    RouteCount = SelectedTarget.EnabledPathingCount
-                }
-            }
+            Stages = new() { stage }
         };
         var r = await _orchestrator.DispatchFarmPlanAsync(plan, isInterrupt: true);
         Notify(r.Message);
@@ -414,7 +443,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
         finally
         {
             IsSyncingScriptRepo = false;
-            SyncScriptRepoBtnText = "一键下载/更新脚本库";
+            SyncScriptRepoBtnText = "同步脚本库";
         }
     }
 

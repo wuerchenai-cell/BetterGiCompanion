@@ -31,11 +31,11 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
     [ObservableProperty] private string _selectedLevelFilter = "全部";
     [ObservableProperty] private string _logSearchText = string.Empty;
-    [ObservableProperty] private string _healthHeadline = "尚未运行体检";
+    [ObservableProperty] private string _healthHeadline = "尚未执行检测";
     [ObservableProperty] private string _feedbackMessage = string.Empty;
     [ObservableProperty] private bool _hasFeedback;
     [ObservableProperty] private bool _isSyncingScripts;
-    [ObservableProperty] private string _syncScriptsBtnText = "一键下载/更新脚本库";
+    [ObservableProperty] private string _syncScriptsBtnText = "同步脚本库";
 
     public IReadOnlyList<string> LevelFilters { get; } = new[] { "全部", "INFO", "WARN", "ERR" };
     public ObservableCollection<HealthCheckItem> HealthItems { get; } = new();
@@ -153,7 +153,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         finally
         {
             IsSyncingScripts = false;
-            SyncScriptsBtnText = "一键下载/更新脚本库";
+            SyncScriptsBtnText = "同步脚本库";
         }
     }
 

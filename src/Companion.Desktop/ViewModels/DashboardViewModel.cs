@@ -38,17 +38,17 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private string _liveActionBadge = string.Empty;
     [ObservableProperty] private string _sessionModeBadge = "主桌面模式";
     [ObservableProperty] private string _accountHeadline = "未识别账号";
-    [ObservableProperty] private string _groupName = "还没开始挂机";
-    [ObservableProperty] private string _currentTaskName = "点击下方「一键清日常」或「去挑材料刷」即可开始";
-    [ObservableProperty] private string _progressText = "待命中";
+    [ObservableProperty] private string _groupName = "暂无运行中任务";
+    [ObservableProperty] private string _currentTaskName = "可通过上方入口启动一条龙或任务排班";
+    [ObservableProperty] private string _progressText = "待命";
     [ObservableProperty] private double _progressPercent;
     [ObservableProperty] private string _etaText = string.Empty;
     [ObservableProperty] private string _sessionLootHeadline = "0 件";
     [ObservableProperty] private string _rateSubtitle = "宝箱 0 · 战斗 0 场";
     [ObservableProperty] private string _todayLootHeadline = "0 件";
-    [ObservableProperty] private string _combatStrategyHeadline = "暂未进入战斗";
-    [ObservableProperty] private string _partySubtitle = "进入战斗后会自动显示队伍与脚本";
-    [ObservableProperty] private string _pauseBtnLabel = "暂停挂机";
+    [ObservableProperty] private string _combatStrategyHeadline = "等待进入战斗";
+    [ObservableProperty] private string _partySubtitle = "进入战斗后自动识别队伍与战斗策略";
+    [ObservableProperty] private string _pauseBtnLabel = "暂停任务";
     [ObservableProperty] private string _feedbackBanner = string.Empty;
     [ObservableProperty] private bool _hasFeedback;
     [ObservableProperty] private string _queueSummaryText = string.Empty;
@@ -57,12 +57,12 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private bool _isSessionLootEmpty = true;
     [ObservableProperty] private bool _isTodayLootEmpty = true;
 
-    // 萌新开箱自动体检引导条（含官方脚本与路线库缺失自动提示）
+    // 环境初始化检测引导条
     [ObservableProperty] private bool _needsQuickSetup;
     [ObservableProperty] private string _quickSetupHint = string.Empty;
     [ObservableProperty] private bool _needsPathingSync;
     [ObservableProperty] private bool _isSyncingScripts;
-    [ObservableProperty] private string _syncScriptsBtnText = "一键装齐路线库";
+    [ObservableProperty] private string _syncScriptsBtnText = "同步官方脚本库";
 
     [ObservableProperty] private SolidColorBrush _phaseAccentBrush = PhaseVisualHelper.GetPhaseAccentBrush(SessionRunPhase.Offline);
     [ObservableProperty] private SolidColorBrush _phaseSoftBrush = PhaseVisualHelper.GetPhaseSoftBackground(SessionRunPhase.Offline);
@@ -97,25 +97,25 @@ public sealed partial class DashboardViewModel : ObservableObject
         AccountHeadline = string.IsNullOrWhiteSpace(s.CurrentAccount.MaskedUid)
             ? s.CurrentAccount.DisplayLabel
             : $"{s.CurrentAccount.DisplayLabel} ({s.CurrentAccount.MaskedUid})";
-        GroupName = s.IsActivelyWorking || s.TotalTasks > 0 ? s.GroupName : "当前没有正在刷的任务";
+        GroupName = s.IsActivelyWorking || s.TotalTasks > 0 ? s.GroupName : "暂无运行中任务";
         CurrentTaskName = s.CurrentTaskName == "--"
-            ? "点上方「一键清日常」或「去挑材料刷」就能直接开挂"
-            : $"正在跑：{s.CurrentTaskName}";
-        ProgressText = s.TotalTasks > 0 ? $"{s.CompletedTasks} / {s.TotalTasks} ({s.ProgressPercent:F0}%)" : "待命中";
+            ? "可通过上方入口启动一条龙或进入任务排班"
+            : $"当前路线：{s.CurrentTaskName}";
+        ProgressText = s.TotalTasks > 0 ? $"{s.CompletedTasks} / {s.TotalTasks} ({s.ProgressPercent:F0}%)" : "待命";
         ProgressPercent = s.ProgressPercent;
         EtaText = s.EstimatedRemainingMinutes.HasValue
-            ? $"大约还需 {Math.Max(1, (int)Math.Ceiling(s.EstimatedRemainingMinutes.Value))} 分钟"
+            ? $"预计剩余 {Math.Max(1, (int)Math.Ceiling(s.EstimatedRemainingMinutes.Value))} 分钟"
             : string.Empty;
         SessionLootHeadline = $"{s.SessionTotalLootCount} 件";
         RateSubtitle = s.ItemsPerHour >= 1
             ? $"约 {s.ItemsPerHour:F0} 件/小时 · 宝箱 {s.SessionChestCount} · 战斗 {s.SessionFightCount} 场"
             : $"宝箱 {s.SessionChestCount} · 战斗 {s.SessionFightCount} 场";
         TodayLootHeadline = $"{s.AccountTodayTotalLootCount} 件";
-        CombatStrategyHeadline = string.IsNullOrWhiteSpace(s.ActiveCombatStrategyName) ? "等待进战斗" : s.ActiveCombatStrategyName;
+        CombatStrategyHeadline = string.IsNullOrWhiteSpace(s.ActiveCombatStrategyName) ? "等待进入战斗" : s.ActiveCombatStrategyName;
         PartySubtitle = string.IsNullOrWhiteSpace(s.DetectedPartyMembers)
-            ? "进入战斗后会自动显示队伍"
+            ? "进入战斗后自动识别当前队伍"
             : $"当前队伍：{s.DetectedPartyMembers}";
-        PauseBtnLabel = s.Phase == SessionRunPhase.Paused ? "继续挂机" : "暂停挂机";
+        PauseBtnLabel = s.Phase == SessionRunPhase.Paused ? "继续任务" : "暂停任务";
         IsArmPauseEnabled = _orchestrator.ArmPauseAfterCurrent;
 
         if (s.SchedulerQueuedGroups.Count > 0)
@@ -149,11 +149,11 @@ public sealed partial class DashboardViewModel : ObservableObject
         if (NeedsQuickSetup)
         {
             var issues = new List<string>();
-            if (missingDir) issues.Add("还没找到 BetterGI 文件夹");
-            if (missingHotkeys) issues.Add("还没设置暂停/停止快捷键 (F9/F10)");
-            if (missingJs) issues.Add("还没安装自带调度与通用战斗脚本");
-            if (NeedsPathingSync) issues.Add("还没装地图采集路线库（可点「一键装齐路线库」自动下载）");
-            QuickSetupHint = "初次使用只需点右侧按钮，软件帮你全自动搞定：" + string.Join("、", issues);
+            if (missingDir) issues.Add("未定位 BetterGI 目录");
+            if (missingHotkeys) issues.Add("未绑定暂停/停止热键 (F9/F10)");
+            if (missingJs) issues.Add("未部署内置调度与通用战斗脚本");
+            if (NeedsPathingSync) issues.Add("未同步官方地图追踪路线库");
+            QuickSetupHint = "待完成项：" + string.Join("、", issues);
         }
         else if (!_checkedSetupOnce)
         {
@@ -251,7 +251,7 @@ public sealed partial class DashboardViewModel : ObservableObject
         finally
         {
             IsSyncingScripts = false;
-            SyncScriptsBtnText = "一键装齐路线库";
+            SyncScriptsBtnText = "同步官方脚本库";
         }
     }
 

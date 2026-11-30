@@ -8,335 +8,394 @@
 
     <ScrollViewer Style="{StaticResource AnimatedPageContainer}">
         <StackPanel>
-            <DockPanel Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="挑材料刷" Style="{StaticResource StudioPageTitleText}" />
-                    <TextBlock Text="直接搜材料名点「立即开刷」就行，不用自己建配置组；也可以把多个材料排在一起连着刷" Style="{StaticResource StudioPageSubtitleText}" />
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <ui:Button Appearance="Primary" Padding="11,6" Margin="0,0,8,0"
+            <!-- 页头与顶部操作栏 -->
+            <DockPanel Margin="0,0,0,12">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <ui:Button Appearance="Secondary" Padding="11,6" Margin="0,0,8,0"
                                Command="{Binding SyncOfficialScriptRepoCommand}"
-                               ToolTip="无需手动到处找脚本！点一下自动装齐官方全套地图采集路线、战斗脚本与 JS 脚本">
+                               ToolTip="从官方仓库同步最新地图追踪路线、战斗策略与脚本">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13.5" Margin="0,0,5,0" />
-                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13" Margin="0,0,5,0" />
+                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" VerticalAlignment="Center" />
                         </StackPanel>
                     </ui:Button>
-                    <ui:Button Appearance="Secondary" Padding="11,6"
-                               Command="{Binding RefreshAllCommand}">
+                    <ui:Button Appearance="Secondary" Padding="11,6" Command="{Binding RefreshAllCommand}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="13.5" Margin="0,0,5,0" />
-                            <TextBlock Text="刷新列表" FontSize="12" VerticalAlignment="Center" />
+                            <ui:SymbolIcon Symbol="ArrowClockwise20" FontSize="13" Margin="0,0,5,0" />
+                            <TextBlock Text="刷新目录" FontSize="12" VerticalAlignment="Center" />
                         </StackPanel>
                     </ui:Button>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="任务排班" Style="{StaticResource StudioPageTitleText}" />
+                    <TextBlock Text="统一编排地图素材、秘境副本、地脉首领与原生 JS 配置组，支持分账号 6 场景自动切队" Style="{StaticResource StudioPageSubtitleText}" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DockPanel>
 
-            <!-- 新手缺地图路线引导条（纯新装 BetterGI 路线为空时自动亮起，一键装齐全部路线与脚本！） -->
+            <!-- 顶部轻量分段切页 + 当前账号队伍摘要 -->
+            <DockPanel Margin="0,0,0,12">
+                <Border DockPanel.Dock="Right" Background="#1A1E26" BorderBrush="#2A303C" BorderThickness="1"
+                        CornerRadius="6" Padding="10,4" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <DockPanel>
+                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="8,2" Margin="8,0,0,0"
+                                   Command="{Binding SelectSubTabCommand}" CommandParameter="2">
+                            <TextBlock Text="配置队伍" FontSize="11" />
+                        </ui:Button>
+                        <TextBlock Text="{Binding AccountPrefActiveSummary}" Foreground="#9AA3B2" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" MaxWidth="320" VerticalAlignment="Center" />
+                    </DockPanel>
+                </Border>
+                <Border Background="#15181E" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="7" Padding="3" HorizontalAlignment="Left">
+                    <StackPanel Orientation="Horizontal">
+                        <RadioButton Style="{StaticResource SegmentedTabRadio}" GroupName="SchedSubTab" Content="排班与队列"
+                                     IsChecked="{Binding IsSubTab0, Mode=OneWay}" Command="{Binding SelectSubTabCommand}" CommandParameter="0" />
+                        <RadioButton Style="{StaticResource SegmentedTabRadio}" GroupName="SchedSubTab" Content="预设方案"
+                                     IsChecked="{Binding IsSubTab1, Mode=OneWay}" Command="{Binding SelectSubTabCommand}" CommandParameter="1" />
+                        <RadioButton Style="{StaticResource SegmentedTabRadio}" GroupName="SchedSubTab" Content="队伍与战斗策略"
+                                     IsChecked="{Binding IsSubTab2, Mode=OneWay}" Command="{Binding SelectSubTabCommand}" CommandParameter="2" />
+                    </StackPanel>
+                </Border>
+            </DockPanel>
+
+            <!-- 脚本库缺失提醒（仅在本地路线为空时展示） -->
             <Border Visibility="{Binding NeedsScriptRepoSync, Converter={StaticResource BoolToVis}}"
-                    Background="#28EBC56E" BorderBrush="#77EBC56E" BorderThickness="1"
-                    CornerRadius="10" Padding="13,10" Margin="0,0,0,12">
+                    Background="#23201A" BorderBrush="#5C4A22" BorderThickness="1"
+                    CornerRadius="7" Padding="12,9" Margin="0,0,0,12">
                 <DockPanel>
-                    <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="13,6" VerticalAlignment="Center"
+                    <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="12,5" VerticalAlignment="Center"
                                Command="{Binding SyncOfficialScriptRepoCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13" Margin="0,0,5,0" />
-                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="11.5" FontWeight="SemiBold" />
                     </ui:Button>
                     <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                        <TextBlock Text="还没装地图采集路线？不用到处找，点右侧按钮一键全自动装齐！" Foreground="#FEF08A" FontSize="12.5" FontWeight="SemiBold" />
-                        <TextBlock Text="软件已离线自带 V8 调度引擎与 3 套通用战斗脚本；点击右侧即可通过国内高速源自动补齐 5000+ 官方采集路线、战斗与实用脚本。"
-                                   Foreground="#FDE68A" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        <TextBlock Text="未检测到完整地图追踪路线库" Foreground="#FBBF24" FontSize="12" FontWeight="SemiBold" />
+                        <TextBlock Text="内置调度引擎与通用战斗策略已就绪；点击右侧按钮可从官方仓库自动下载完整采集路线与脚本。"
+                                   Foreground="#CBD5E1" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
                     </StackPanel>
                 </DockPanel>
             </Border>
 
+            <!-- 操作状态反馈条 -->
             <Border Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"
-                    CornerRadius="9" Padding="13,9" Margin="0,0,0,12">
-                <TextBlock Text="{Binding FeedbackMessage}" Foreground="#E0F2FE" FontSize="12" TextWrapping="Wrap" />
+                    Background="#1B2434" BorderBrush="#2E4266" BorderThickness="1"
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,12">
+                <TextBlock Text="{Binding FeedbackMessage}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
 
-            <!-- 0. 本号专属：草神路线偏好 + 连刷自动切队配置（挖矿队/打怪队/采花队，保存后立刻看到绿色生效状态！） -->
-            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,8">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="PeopleTeam20" FontSize="15" Foreground="#34D399" Margin="0,0,6,0" />
-                            <TextBlock Text="本号队伍与草神设置（连刷挖矿 / 打怪 / 采花会自动切换对应队伍）" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                        </StackPanel>
-                        <Border DockPanel.Dock="Right" Background="#182235" BorderBrush="#2A3A57" BorderThickness="1" CornerRadius="6" Padding="8,2.5">
-                            <TextBlock Text="{Binding CurrentAccountPrefTitle}" Foreground="#93C5FD" FontSize="11" FontWeight="SemiBold" />
-                        </Border>
-                    </DockPanel>
-
-                    <TextBlock Text="填入你在原神游戏里起好的队伍名字（留空就不自动换队）；每个账号独立保存，切号后互不干扰"
-                               Foreground="#94A3B8" FontSize="11" Margin="0,0,0,8" TextWrapping="Wrap" />
-
-                    <Grid Margin="0,0,0,10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="8" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="8" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="挖矿 / 敲石头用哪队" Foreground="#CBD5E1" FontSize="11" Margin="0,0,0,4" />
-                            <ui:TextBox PlaceholderText="例如：挖矿队（需钟离/大剑）" Text="{Binding AccountMiningParty, UpdateSourceTrigger=PropertyChanged}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="打怪 / 锄地 / 秘境用哪队" Foreground="#CBD5E1" FontSize="11" Margin="0,0,0,4" />
-                            <ui:TextBox PlaceholderText="例如：主力打怪队" Text="{Binding AccountCombatParty, UpdateSourceTrigger=PropertyChanged}" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="4">
-                            <TextBlock Text="采花 / 采集特产用哪队" Foreground="#CBD5E1" FontSize="11" Margin="0,0,0,4" />
-                            <ui:TextBox PlaceholderText="例如：草神采集队" Text="{Binding AccountGatherParty, UpdateSourceTrigger=PropertyChanged}" />
-                        </StackPanel>
-                    </Grid>
-
-                    <DockPanel Margin="0,0,0,8">
-                        <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="14,6" Command="{Binding SaveCurrentAccountPreferenceCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Save20" FontSize="13" Margin="0,0,5,0" />
-                                <TextBlock Text="保存本号设置" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </ui:Button>
-                        <ToggleButton Style="{StaticResource CompactToggleChip}"
-                                      Content="这个号有草神（点亮=优先选草神路线；没草神的号请保持熄灭！）"
-                                      IsChecked="{Binding AccountHasNahida}" HorizontalAlignment="Left" />
-                    </DockPanel>
-
-                    <Border Background="#182C26" BorderBrush="#3534D399" BorderThickness="1" CornerRadius="7" Padding="10,6">
-                        <TextBlock Text="{Binding AccountPrefActiveSummary}" Foreground="#A7F3D0" FontSize="11.5" TextWrapping="Wrap" />
-                    </Border>
-                </StackPanel>
-            </Border>
-
-            <!-- 1. 常用懒人一键套餐 -->
-            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <ui:SymbolIcon Symbol="Flash20" FontSize="15" Foreground="#EBC56E" Margin="0,0,6,0" />
-                        <TextBlock Text="常用懒人套餐（点一下直接跑）" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                    </StackPanel>
-                    <ItemsControl ItemsSource="{Binding Presets}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <UniformGrid Columns="2" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Style="{StaticResource StudioSubCardBorder}" Margin="0,0,8,8">
-                                    <DockPanel>
-                                        <ui:Button DockPanel.Dock="Right" Appearance="Primary"
-                                                   Padding="11,5" VerticalAlignment="Center" Margin="8,0,0,0"
-                                                   Command="{Binding DataContext.RunPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                   CommandParameter="{Binding}">
-                                            <TextBlock Text="马上开始" FontSize="11.5" FontWeight="SemiBold" />
-                                        </ui:Button>
-                                        <StackPanel>
-                                            <StackPanel Orientation="Horizontal">
-                                                <TextBlock Text="{Binding Title}" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" />
-                                                <Border Background="#2CEBC56E" CornerRadius="4" Padding="5,1" Margin="6,0,0,0">
-                                                    <TextBlock Text="{Binding Category}" Foreground="#FCE7A2" FontSize="10" />
-                                                </Border>
-                                            </StackPanel>
-                                            <TextBlock Text="{Binding Subtitle}" Foreground="#94A3B8" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,2" />
-                                            <TextBlock Text="{Binding RecommendedPartyHint, StringFormat=推荐队伍：{0}}" Foreground="#64748B" FontSize="10.5" />
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </StackPanel>
-            </Border>
-
-            <!-- 2. 左栏「搜名字直接刷」 + 右栏「多个材料连着刷清单（可选）」 -->
-            <Grid Margin="0,0,0,14">
+            <!-- ==================== 子页 0：排班与队列（1 → 2 闭环双栏工作台，一屏完整展示） ==================== -->
+            <Grid Visibility="{Binding IsSubTab0, Converter={StaticResource BoolToVis}}">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="1.15*" />
                     <ColumnDefinition Width="14" />
                     <ColumnDefinition Width="0.95*" />
                 </Grid.ColumnDefinitions>
 
+                <!-- 第 1 步：选择目标与执行参数 -->
                 <Border Grid.Column="0" Style="{StaticResource StudioCardBorder}">
                     <StackPanel>
-                        <TextBlock Text="第 1 步：搜你想刷的材料、特产、怪物或矿石" Style="{StaticResource StudioSectionTitleText}" />
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock DockPanel.Dock="Right" Text="支持配置组、秘境、地脉、首领与 JS 脚本" Foreground="#6B7280" FontSize="11" VerticalAlignment="Center" Margin="8,0,0,0" />
+                            <TextBlock Text="1. 选择目标与参数" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
+                        </DockPanel>
+
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="8" />
-                                <ColumnDefinition Width="105" />
+                                <ColumnDefinition Width="110" />
                             </Grid.ColumnDefinitions>
-                            <ui:TextBox Grid.Column="0" PlaceholderText="输入名字搜索，例如：慕风蘑菇、晶蝶、水晶块"
+                            <ui:TextBox Grid.Column="0" PlaceholderText="搜索材料、秘境、地脉、首领或 JS 脚本"
                                         Text="{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}" />
                             <ComboBox Grid.Column="2" ItemsSource="{Binding Categories}" SelectedItem="{Binding SelectedCategory}" />
                         </Grid>
 
-                        <ListBox Height="215" ItemsSource="{Binding FilteredTargets}" SelectedItem="{Binding SelectedTarget}"
-                                 Background="#101520" BorderBrush="#28354B" BorderThickness="1">
+                        <ListBox Style="{StaticResource CompactListBox}" Height="236"
+                                 ItemsSource="{Binding FilteredTargets}" SelectedItem="{Binding SelectedTarget}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <DockPanel Margin="4,3">
-                                        <Border DockPanel.Dock="Right" Background="#1F293B" CornerRadius="4" Padding="6,1.5">
-                                            <TextBlock Text="{Binding SpeedBadge}" Foreground="#EBC56E" FontSize="10" />
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Right" Background="#252A36" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SpeedBadge}" Foreground="#9AA3B2" FontSize="10" />
                                         </Border>
-                                        <TextBlock Text="{Binding DisplayText}" Foreground="#E2E8F0" FontSize="11.5" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding DisplayText}" Foreground="#E5E9F0" FontSize="12"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                                     </DockPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
 
                         <Border Visibility="{Binding HasTargetMiningHint, Converter={StaticResource BoolToVis}}"
-                                Background="#26FBBF24" BorderBrush="#66FBBF24" BorderThickness="1"
-                                CornerRadius="8" Padding="9,6" Margin="0,8,0,0">
+                                Background="#23201A" BorderBrush="#5C4A22" BorderThickness="1"
+                                CornerRadius="6" Padding="9,6" Margin="0,8,0,0">
                             <StackPanel Orientation="Horizontal">
-                                <ui:SymbolIcon Symbol="Warning20" FontSize="13.5" Foreground="#FBBF24" Margin="0,0,6,0" VerticalAlignment="Top" />
-                                <TextBlock Text="{Binding TargetMiningHint}" Foreground="#FEF08A" FontSize="11" TextWrapping="Wrap" />
+                                <ui:SymbolIcon Symbol="Warning20" FontSize="13" Foreground="#F59E0B" Margin="0,0,6,0" VerticalAlignment="Top" />
+                                <TextBlock Text="{Binding TargetMiningHint}" Foreground="#FDE68A" FontSize="11" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="以下 3 项为选填（全部留 0/留空 = 自动把该材料全部刷完）" Foreground="#64748B" FontSize="10.5" Margin="0,8,0,4" />
-                        <Grid>
+                        <Grid Margin="0,10,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="6" />
+                                <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="6" />
-                                <ColumnDefinition Width="1.1*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="1.2*" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="最多刷几分钟" Foreground="#94A3B8" FontSize="10.5" Margin="0,0,0,3" />
+                                <TextBlock Text="限时 (分钟，0=不限)" Foreground="#9AA3B2" FontSize="11" Margin="0,0,0,4" />
                                 <ui:TextBox Text="{Binding StageDurationMinutes, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
-                                <TextBlock Text="刷够多少个停" Foreground="#94A3B8" FontSize="10.5" Margin="0,0,0,3" />
+                                <TextBlock Text="数量 / 次数 (0=不限)" Foreground="#9AA3B2" FontSize="11" Margin="0,0,0,4" />
                                 <ui:TextBox Text="{Binding StageTargetCount, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                             <StackPanel Grid.Column="4">
-                                <TextBlock Text="自动切到哪个队" Foreground="#94A3B8" FontSize="10.5" Margin="0,0,0,3" />
-                                <ui:TextBox PlaceholderText="留空不换队" Text="{Binding StagePartyName, UpdateSourceTrigger=PropertyChanged}" />
+                                <TextBlock Text="指定队伍 (留空自动)" Foreground="#9AA3B2" FontSize="11" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="留空按账号配置" Text="{Binding StagePartyName, UpdateSourceTrigger=PropertyChanged}" />
                             </StackPanel>
                         </Grid>
 
-                        <WrapPanel Margin="0,10,0,0">
+                        <WrapPanel Margin="0,12,0,0">
                             <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="14,7" Command="{Binding StartSelectedImmediatelyCommand}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Play20" FontSize="13.5" Margin="0,0,5,0" />
-                                    <TextBlock Text="立即开刷" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ui:SymbolIcon Symbol="Play20" FontSize="13" Margin="0,0,5,0" />
+                                    <TextBlock Text="立即执行" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
-                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,7" Command="{Binding AddSelectedToPlanCommand}" ToolTip="把多个材料依次加到右边清单里连续自动刷">
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="12,7" Command="{Binding AddSelectedToPlanCommand}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <ui:SymbolIcon Symbol="Add20" FontSize="13" Margin="0,0,4,0" />
-                                    <TextBlock Text="加到连刷清单" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="加入队列" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
-                            <ui:Button Appearance="Secondary" Padding="11,7" Command="{Binding InterruptWithSelectedCommand}" ToolTip="正在刷别的？先临时插队刷完这个，再自动回去接着刷原来的">
+                            <ui:Button Appearance="Secondary" Padding="12,7" Command="{Binding InterruptWithSelectedCommand}" ToolTip="暂停当前任务并插队执行，完成后自动恢复原任务">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Flash20" FontSize="13" Foreground="#EBC56E" Margin="0,0,4,0" />
-                                    <TextBlock Text="临时插队先刷" FontSize="12" VerticalAlignment="Center" />
+                                    <ui:SymbolIcon Symbol="Flash20" FontSize="13" Margin="0,0,4,0" />
+                                    <TextBlock Text="插队执行" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
                         </WrapPanel>
                     </StackPanel>
                 </Border>
 
+                <!-- 第 2 步：编排执行队列并启动 -->
                 <Border Grid.Column="2" Style="{StaticResource StudioCardBorder}">
-                    <StackPanel>
-                        <DockPanel Margin="0,0,0,4">
-                            <TextBlock Text="连续刷清单（可选）" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                            <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="9,3"
-                                       Command="{Binding ClearPlannedStagesCommand}">
-                                <TextBlock Text="清空" FontSize="11" />
+                    <DockPanel>
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                            <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="9,3" Margin="8,0,0,0" Command="{Binding ClearPlannedStagesCommand}">
+                                <TextBlock Text="清空队列" FontSize="11" />
                             </ui:Button>
+                            <TextBlock Text="2. 排班执行队列" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
                         </DockPanel>
-                        <TextBlock Text="想一次连刷好几个材料？左边点「加到连刷清单」，排好后点下面按钮就会按顺序自动刷完"
-                                   Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,8" />
 
-                        <ListBox Height="206" ItemsSource="{Binding PlannedStages}"
-                                 Background="#101520" BorderBrush="#28354B" BorderThickness="1" Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="从断点续跑" IsChecked="{Binding ResumeFromBreakpoint}" Margin="0,0,8,0" />
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="完成后待命" IsChecked="{Binding StandbyOnComplete}" />
+                            </StackPanel>
+
+                            <ui:Button Appearance="Primary" HorizontalAlignment="Stretch" Padding="14,8" Command="{Binding StartPlannedScheduleCommand}">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <ui:SymbolIcon Symbol="Play20" FontSize="13" Margin="0,0,6,0" />
+                                    <TextBlock Text="启动排班队列" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </ui:Button>
+                        </StackPanel>
+
+                        <ListBox Style="{StaticResource CompactListBox}" MinHeight="270" MaxHeight="310" ItemsSource="{Binding PlannedStages}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <DockPanel Margin="4,3.5">
-                                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="6,2"
-                                                   Command="{Binding DataContext.RemoveStageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                   CommandParameter="{Binding}">
-                                            <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" />
-                                        </ui:Button>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding GroupName}" Foreground="#F8FAFC" FontSize="12" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding StageMetaDisplay}" Foreground="#94A3B8" FontSize="10.5" />
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="上移"
+                                                       Command="{Binding DataContext.MoveStageUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       CommandParameter="{Binding}">
+                                                <ui:SymbolIcon Symbol="ChevronUp16" FontSize="11" />
+                                            </ui:Button>
+                                            <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="下移"
+                                                       Command="{Binding DataContext.MoveStageDownCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       CommandParameter="{Binding}">
+                                                <ui:SymbolIcon Symbol="ChevronDown16" FontSize="11" />
+                                            </ui:Button>
+                                            <ui:Button Appearance="Secondary" Padding="5,2" ToolTip="移除"
+                                                       Command="{Binding DataContext.RemoveStageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       CommandParameter="{Binding}">
+                                                <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" />
+                                            </ui:Button>
+                                        </StackPanel>
+                                        <StackPanel Margin="0,0,8,0">
+                                            <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding StageMetaDisplay}" Foreground="#9AA3B2" FontSize="10.5" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </DockPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
-
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                            <ToggleButton Style="{StaticResource CompactToggleChip}" Content="接着上次断点刷" IsChecked="{Binding ResumeFromBreakpoint}" Margin="0,0,8,0" />
-                            <ToggleButton Style="{StaticResource CompactToggleChip}" Content="刷完原地待命" IsChecked="{Binding StandbyOnComplete}" />
-                        </StackPanel>
-
-                        <ui:Button Appearance="Primary" HorizontalAlignment="Stretch" Padding="12,8" Command="{Binding StartPlannedScheduleCommand}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Play20" FontSize="13.5" Margin="0,0,6,0" />
-                                <TextBlock Text="按清单顺序全部开刷" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
-                        </ui:Button>
-                    </StackPanel>
+                    </DockPanel>
                 </Border>
             </Grid>
 
-            <!-- 3. 进阶：配置组打怪脚本调整（默认折叠，不干扰萌新！） -->
-            <Border Style="{StaticResource StudioCardBorder}" Padding="10,8">
-                <Expander IsExpanded="False" Background="Transparent" BorderThickness="0">
-                <Expander.Header>
-                    <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="ShieldCheckmark20" FontSize="14" Foreground="#EBC56E" Margin="0,0,7,0" />
-                        <TextBlock Text="进阶设置：查看或修改各配置组的打怪脚本（萌新可不管）" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <!-- ==================== 子页 1：预设方案与脚本库 ==================== -->
+            <StackPanel Visibility="{Binding IsSubTab1, Converter={StaticResource BoolToVis}}">
+                <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <TextBlock Text="内置场景方案" Style="{StaticResource StudioSectionTitleText}" />
+                        <ItemsControl ItemsSource="{Binding Presets}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="2" />
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource StudioSubCardBorder}" Margin="0,0,10,10">
+                                        <DockPanel>
+                                            <ui:Button DockPanel.Dock="Right" Appearance="Primary"
+                                                       Padding="12,5" VerticalAlignment="Center" Margin="10,0,0,0"
+                                                       Command="{Binding DataContext.RunPresetCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                       CommandParameter="{Binding}">
+                                                <TextBlock Text="执行" FontSize="12" FontWeight="SemiBold" />
+                                            </ui:Button>
+                                            <StackPanel>
+                                                <StackPanel Orientation="Horizontal">
+                                                    <TextBlock Text="{Binding Title}" Foreground="#ECEFF4" FontSize="12.5" FontWeight="SemiBold" />
+                                                    <Border Background="#252C38" CornerRadius="4" Padding="6,1" Margin="8,0,0,0">
+                                                        <TextBlock Text="{Binding Category}" Foreground="#9AA3B2" FontSize="10" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding Subtitle}" Foreground="#9AA3B2" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,3" />
+                                                <TextBlock Text="{Binding RecommendedPartyHint, StringFormat=队伍要求：{0}}" Foreground="#6B7280" FontSize="10.5" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                     </StackPanel>
-                </Expander.Header>
-                <StackPanel Margin="4,8,4,4">
-                    <DockPanel Margin="0,0,0,10">
-                        <TextBlock Text="在下方点选一个配置组，再从右边选新的打怪脚本点「保存修改」即可（需先关掉 BetterGI）"
-                                   Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                            <ComboBox Width="185" ItemsSource="{Binding AvailableCombatStrategies}"
-                                      SelectedItem="{Binding SelectedCombatStrategyName}" Margin="0,0,8,0" />
-                            <ui:Button Appearance="Primary" Padding="11,6" Command="{Binding ApplyCombatStrategyCommand}">
-                                <TextBlock Text="保存修改" FontSize="12" FontWeight="SemiBold" />
-                            </ui:Button>
+                </Border>
+
+                <Border Style="{StaticResource StudioCardBorder}">
+                    <DockPanel>
+                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="12,6" VerticalAlignment="Center"
+                                   Command="{Binding SyncOfficialScriptRepoCommand}">
+                            <TextBlock Text="{Binding SyncScriptRepoBtnText}" FontSize="12" />
+                        </ui:Button>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="本地脚本与路线库状态" Style="{StaticResource StudioSectionTitleText}" Margin="0,0,0,4" />
+                            <TextBlock Text="{Binding ScriptRepoStatusBadge}" Foreground="#9AA3B2" FontSize="11.5" TextWrapping="Wrap" />
                         </StackPanel>
                     </DockPanel>
+                </Border>
+            </StackPanel>
 
-                    <DataGrid ItemsSource="{Binding GroupStrategies}"
-                              SelectedItem="{Binding SelectedStrategyGroup}"
-                              AutoGenerateColumns="False"
-                              IsReadOnly="True"
-                              MaxHeight="210"
-                              HeadersVisibility="Column"
-                              GridLinesVisibility="Horizontal"
-                              Background="#101520"
-                              RowBackground="#151C29"
-                              AlternatingRowBackground="#192232"
-                              Foreground="#E2E8F0"
-                              BorderBrush="#28354B">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="配置组名称" Binding="{Binding GroupName}" Width="1.2*" />
-                            <DataGridTextColumn Header="路线数" Binding="{Binding EnabledProjectCount}" Width="68" />
-                            <DataGridTextColumn Header="当前打怪脚本" Binding="{Binding ConfiguredStrategyName}" Width="1.3*" />
-                            <DataGridTextColumn Header="超时" Binding="{Binding FightTimeoutSeconds, StringFormat={}{0}s}" Width="72" />
-                            <DataGridTextColumn Header="重复路线提醒" Binding="{Binding DuplicateAuthorSummary}" Width="1.2*" />
-                        </DataGrid.Columns>
-                    </DataGrid>
-                </StackPanel>
-            </Expander>
-            </Border>
+            <!-- ==================== 子页 2：分账号队伍偏好与配置组战斗策略 ==================== -->
+            <StackPanel Visibility="{Binding IsSubTab2, Converter={StaticResource BoolToVis}}">
+                <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,8">
+                            <Border DockPanel.Dock="Right" Background="#161920" BorderBrush="#2C313C" BorderThickness="1" CornerRadius="5" Padding="8,2" Margin="10,0,0,0">
+                                <TextBlock Text="{Binding CurrentAccountPrefTitle}" Foreground="#CBD5E1" FontSize="11" />
+                            </Border>
+                            <TextBlock Text="分账号 6 场景队伍与路线偏好" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <TextBlock Text="填写与游戏内编队完全一致的名称，支持按任务类型全自动切队（秘境队留空继承战斗队，首领队留空继承秘境/战斗队；按账号严格独立保存）。"
+                                   Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,10" TextWrapping="Wrap" />
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="采矿队伍" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="例如：挖矿队" Text="{Binding AccountMiningParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="大世界战斗队伍" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="例如：妮露绽放队" Text="{Binding AccountCombatParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="特产采集队伍" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="例如：草神采集队" Text="{Binding AccountGatherParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="10" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="秘境副本队伍（选填）" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="留空继承战斗队" Text="{Binding AccountDomainParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="首领 BOSS 攻坚队（选填）" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="留空继承秘境/战斗队" Text="{Binding AccountBossParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="4">
+                                <TextBlock Text="地脉花好感队（选填）" Foreground="#CBD5E1" FontSize="11.5" Margin="0,0,0,4" />
+                                <ui:TextBox PlaceholderText="打地脉领奖自动切好感队" Text="{Binding AccountFriendshipParty, UpdateSourceTrigger=PropertyChanged}" />
+                            </StackPanel>
+                        </Grid>
+
+                        <DockPanel>
+                            <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="14,6" Margin="10,0,0,0" Command="{Binding SaveCurrentAccountPreferenceCommand}">
+                                <TextBlock Text="保存账号配置" FontSize="12" FontWeight="SemiBold" />
+                            </ui:Button>
+                            <ToggleButton Style="{StaticResource CompactToggleChip}"
+                                          Content="当前账号拥有纳西妲（优先选用草神路线并启用背包差值校准）"
+                                          IsChecked="{Binding AccountHasNahida}" HorizontalAlignment="Left" />
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource StudioCardBorder}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                <ComboBox Width="200" ItemsSource="{Binding AvailableCombatStrategies}"
+                                          SelectedItem="{Binding SelectedCombatStrategyName}" Margin="0,0,8,0" />
+                                <ui:Button Appearance="Primary" Padding="12,6" Command="{Binding ApplyCombatStrategyCommand}">
+                                    <TextBlock Text="应用策略" FontSize="12" FontWeight="SemiBold" />
+                                </ui:Button>
+                            </StackPanel>
+                            <StackPanel>
+                                <TextBlock Text="配置组战斗策略" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
+                                <TextBlock Text="选中下方配置组并指定战斗脚本后点击应用（修改 BetterGI 配置需先退出 BetterGI）"
+                                           Foreground="#9AA3B2" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <DataGrid ItemsSource="{Binding GroupStrategies}"
+                                  SelectedItem="{Binding SelectedStrategyGroup}"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  Height="200"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  Background="#15181E"
+                                  RowBackground="#1A1E26"
+                                  AlternatingRowBackground="#1E222B"
+                                  Foreground="#E5E9F0"
+                                  BorderBrush="#2C313C">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="配置组" Binding="{Binding GroupName}" Width="1.2*" />
+                                <DataGridTextColumn Header="路线数" Binding="{Binding EnabledProjectCount}" Width="72" />
+                                <DataGridTextColumn Header="战斗策略" Binding="{Binding ConfiguredStrategyName}" Width="1.3*" />
+                                <DataGridTextColumn Header="超时" Binding="{Binding FightTimeoutSeconds, StringFormat={}{0}s}" Width="68" />
+                                <DataGridTextColumn Header="重复路线检查" Binding="{Binding DuplicateAuthorSummary}" Width="1.1*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

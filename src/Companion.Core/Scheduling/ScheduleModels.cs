@@ -5,7 +5,7 @@ using System.Linq;
 namespace Companion.Core.Scheduling;
 
 /// <summary>
-/// 排班阶段任务类型
+/// 排班阶段任务类型（涵盖地图追踪、原生含JS配置组、独立JS脚本、参数化秘境/地脉/首领/幽境危战与历练点）
 /// </summary>
 public static class FarmTaskKinds
 {
@@ -13,10 +13,16 @@ public static class FarmTaskKinds
     public const string Solo = "solo";
     public const string Inventory = "inventory";
     public const string JsScript = "js";
+    public const string NativeGroup = "native_group";
+    public const string AutoDomain = "auto_domain";
+    public const string AutoLeyLine = "auto_leyline";
+    public const string AutoBoss = "auto_boss";
+    public const string AutoStygian = "auto_stygian";
+    public const string ClaimDaily = "claim_daily";
 }
 
 /// <summary>
-/// 单个排班阶段模型（兼容旧版 hud_schedule_plan.json 字段名）
+/// 单个排班阶段模型（100% 向后兼容旧版 hud_schedule_plan.json 字段名）
 /// </summary>
 public sealed class FarmStage
 {
@@ -33,15 +39,43 @@ public sealed class FarmStage
     /// <summary>是否对该阶段显式启用草神扫码背包净增校准</summary>
     public bool EnableBagSync { get; set; } = false;
 
-    public string DurationDisplay => DurationMinutes > 0
-        ? (DurationMinutes >= 60 && DurationMinutes % 60 == 0 ? $"{DurationMinutes / 60} 小时" : $"{DurationMinutes} 分钟")
-        : (TargetItemCount > 0 ? $"目标 {TargetItemCount} 个" : "不限时刷完");
+    // ==================== V9 参数化秘境 / 地脉 / 首领 / JS 脚本扩展字段 ====================
+    public string DomainName { get; set; } = string.Empty;
+    /// <summary>轮次上限（0 = 自动刷至原粹与浓缩树脂耗尽）</summary>
+    public int RoundCount { get; set; } = 0;
+    public int SundaySelectedValue { get; set; } = 0;
+    public bool AutoArtifactSalvage { get; set; } = false;
+    /// <summary>树脂安全红线：默认严格 false，严禁误烧脆弱树脂！</summary>
+    public bool AllowFragileResin { get; set; } = false;
+    public string LeyLineType { get; set; } = string.Empty;    // "藏金之花" | "启示之花"
+    public string LeyLineCountry { get; set; } = string.Empty; // "蒙德" | "璃月" | "稻妻" | "须弥" | "枫丹" | "纳塔"
+    public string FriendshipPartyName { get; set; } = string.Empty;
+    public string BossName { get; set; } = string.Empty;
+    public string JsFolderName { get; set; } = string.Empty;
+
+    public string DurationDisplay
+    {
+        get
+        {
+            if (TaskKind is FarmTaskKinds.AutoDomain or FarmTaskKinds.AutoLeyLine or FarmTaskKinds.AutoBoss or FarmTaskKinds.AutoStygian)
+                return RoundCount > 0 ? $"{RoundCount} 次" : "清完原粹/浓缩树脂";
+            if (TaskKind is FarmTaskKinds.NativeGroup or FarmTaskKinds.JsScript)
+                return "原生脚本执行";
+            if (TaskKind == FarmTaskKinds.ClaimDaily)
+                return "领取历练点奖励";
+            return DurationMinutes > 0
+                ? (DurationMinutes >= 60 && DurationMinutes % 60 == 0 ? $"{DurationMinutes / 60} 小时" : $"{DurationMinutes} 分钟")
+                : (TargetItemCount > 0 ? $"目标 {TargetItemCount} 个" : "不限时刷完");
+        }
+    }
 
     public string StageMetaDisplay
     {
         get
         {
-            string party = !string.IsNullOrWhiteSpace(PartyName) ? $" · 切队：{PartyName}" : " · 按本号自动配队";
+            string party = !string.IsNullOrWhiteSpace(PartyName) ? $" · 队伍：{PartyName}" : " · 自动配队";
+            if (TaskKind == FarmTaskKinds.AutoLeyLine && !string.IsNullOrWhiteSpace(FriendshipPartyName))
+                party += $" / 好感：{FriendshipPartyName}";
             return $"{DurationDisplay}{party}";
         }
     }
@@ -73,12 +107,43 @@ public sealed class TargetOption
     public int EnabledPathingCount { get; init; }
     public IReadOnlyList<string> RouteRelativePaths { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> SearchAliases { get; init; } = Array.Empty<string>();
-    public bool IsCatalogEntry => !string.IsNullOrWhiteSpace(SourceKey);
+    public bool IsCatalogEntry => SourceKey.StartsWith("catalog:", StringComparison.OrdinalIgnoreCase);
+    public bool IsNativeScriptGroup => SourceKey.StartsWith("nativegroup:", StringComparison.OrdinalIgnoreCase);
+    public bool IsJsScript => SourceKey.StartsWith("js:", StringComparison.OrdinalIgnoreCase);
+    public bool IsDomainTarget => SourceKey.StartsWith("domain:", StringComparison.OrdinalIgnoreCase);
+    public bool IsLeyLineTarget => SourceKey.StartsWith("leyline:", StringComparison.OrdinalIgnoreCase);
+    public bool IsBossTarget => SourceKey.StartsWith("boss:", StringComparison.OrdinalIgnoreCase);
+    public bool IsStygianTarget => SourceKey.StartsWith("stygian:", StringComparison.OrdinalIgnoreCase);
+    public bool IsClaimDailyTarget => SourceKey.StartsWith("claim:", StringComparison.OrdinalIgnoreCase);
+    public bool IsUserScriptGroup => string.IsNullOrWhiteSpace(SourceKey) || IsNativeScriptGroup;
+
     public int EstimatedMinutes => Math.Max(1, (int)Math.Round(EnabledPathingCount * 0.9));
-    public string SpeedBadge => EnabledPathingCount <= 12 ? "快" : (EnabledPathingCount <= 40 ? "中" : "慢");
-    public string DisplayText => !IsCatalogEntry
-        ? $"[配置组] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）"
-        : $"[{Category}{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）";
+    public string SpeedBadge =>
+        IsNativeScriptGroup || IsJsScript ? "JS" :
+        IsDomainTarget ? "秘境" :
+        IsLeyLineTarget ? "地脉" :
+        IsBossTarget ? "首领" :
+        IsStygianTarget || IsClaimDailyTarget ? "日常" :
+        (EnabledPathingCount <= 12 ? "快" : (EnabledPathingCount <= 40 ? "中" : "慢"));
+
+    public string DisplayText
+    {
+        get
+        {
+            if (IsNativeScriptGroup) return $"[原生含JS] {GroupName}（共{EnabledPathingCount}项 · 原生直启）";
+            if (IsJsScript) return $"[JS脚本] {GroupName}";
+            if (IsDomainTarget)
+            {
+                string rewardHint = SearchAliases.Count > 0 ? $" · {SearchAliases[^1]}" : string.Empty;
+                return $"[秘境{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}{rewardHint}";
+            }
+            if (IsLeyLineTarget) return $"[地脉花] {GroupName}";
+            if (IsBossTarget) return $"[首领{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}";
+            if (IsStygianTarget || IsClaimDailyTarget) return $"[日常托管] {GroupName}";
+            if (!IsCatalogEntry) return $"[配置组] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）";
+            return $"[{Category}{(string.IsNullOrEmpty(Region) ? "" : "·" + Region)}] {GroupName}（{EnabledPathingCount}条 · 约{EstimatedMinutes}分）";
+        }
+    }
     public override string ToString() => DisplayText;
 }
 
@@ -143,31 +208,31 @@ public static class BuiltInWorkflowPresets
     {
         new(
             Id: "fast_ore_run",
-            Title: "高产矿石速挖（萃凝晶 + 水晶块）",
-            Subtitle: "软件自带引擎直接连挖萃凝晶与水晶块，自动记 72 小时刷新 CD 并自动切挖矿队",
-            Category: "武器养成",
-            RecommendedPartyHint: "推荐钟离 / 诺艾尔等双手剑角色（可在上方配好挖矿队）",
+            Title: "高产矿石采集（萃凝晶 + 水晶块）",
+            Subtitle: "连续采集萃凝晶与水晶块，自动记录 72 小时刷新冷却并切换至采矿队伍",
+            Category: "武器素材",
+            RecommendedPartyHint: "需编入钟离或任意双手剑角色（建议于「队伍与战斗策略」中配置采矿队）",
             TargetQueries: new[] { "萃凝晶", "水晶块" }),
         new(
             Id: "daily_resin_domain",
-            Title: "日常清体力 · 自动秘境",
-            Subtitle: "无需任何第三方脚本！直接调用 BetterGI 原生自动秘境清体力，打完原地待命",
-            Category: "开箱即用",
-            RecommendedPartyHint: "可在上方填好「打怪队」，系统会自动切好队伍再打",
+            Title: "自动秘境（清理树脂）",
+            Subtitle: "调用 BetterGI 原生自动秘境任务，完成后进入待命状态，无外部脚本依赖",
+            Category: "内置任务",
+            RecommendedPartyHint: "建议配置「战斗 / 秘境队伍」，启动前自动切换",
             TargetQueries: new[] { "solo:AutoDomain" }),
         new(
             Id: "auto_wood_farm",
-            Title: "全自动伐木 · 囤尘歌壶建材",
-            Subtitle: "无需外部脚本！直接调用原生自动伐木功能，轻松囤积家园建筑木材",
-            Category: "开箱即用",
-            RecommendedPartyHint: "建议携带「王树瑞佑」小道具",
+            Title: "自动伐木（尘歌壶建材）",
+            Subtitle: "调用 BetterGI 原生自动伐木任务，无外部脚本依赖",
+            Category: "内置任务",
+            RecommendedPartyHint: "需装备小道具「王树瑞佑」",
             TargetQueries: new[] { "solo:AutoWood" }),
         new(
             Id: "auto_fishing_farm",
-            Title: "全自动钓鱼 · 轻松囤鱼换武器",
-            Subtitle: "无需外部脚本！直接调用原生自动钓鱼（渔获/灰河渡手等鱼获轻松挂机）",
-            Category: "开箱即用",
-            RecommendedPartyHint: "站在任意钓鱼点前点击即可开始",
+            Title: "自动钓鱼",
+            Subtitle: "调用 BetterGI 原生自动钓鱼任务，无外部脚本依赖",
+            Category: "内置任务",
+            RecommendedPartyHint: "角色位于任意钓鱼点附近即可启动",
             TargetQueries: new[] { "solo:AutoFishing" })
     };
 }
@@ -379,7 +444,9 @@ public static class StagePartyResolver
         Unknown,
         Mining,
         Combat,
-        Gather
+        Gather,
+        Domain,
+        Boss
     }
 
     private static readonly string[] CombatKeywords =
@@ -394,11 +461,16 @@ public static class StagePartyResolver
     {
         if (stage == null) return StageRole.Unknown;
         string kind = string.IsNullOrWhiteSpace(stage.TaskKind) ? FarmTaskKinds.Pathing : stage.TaskKind.Trim().ToLowerInvariant();
-        if (kind == FarmTaskKinds.Inventory) return StageRole.Unknown;
+        if (kind is FarmTaskKinds.Inventory or FarmTaskKinds.ClaimDaily or FarmTaskKinds.NativeGroup or FarmTaskKinds.JsScript)
+            return StageRole.Unknown;
+        if (kind == FarmTaskKinds.AutoDomain) return StageRole.Domain;
+        if (kind is FarmTaskKinds.AutoBoss or FarmTaskKinds.AutoStygian) return StageRole.Boss;
+        if (kind == FarmTaskKinds.AutoLeyLine) return StageRole.Combat;
         if (kind == FarmTaskKinds.Solo)
         {
-            if (string.Equals(stage.SoloTaskName, "AutoDomain", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(stage.SoloTaskName, "AutoLeyLineOutcrop", StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(stage.SoloTaskName, "AutoDomain", StringComparison.OrdinalIgnoreCase)) return StageRole.Domain;
+            if (string.Equals(stage.SoloTaskName, "AutoBoss", StringComparison.OrdinalIgnoreCase)) return StageRole.Boss;
+            if (string.Equals(stage.SoloTaskName, "AutoLeyLineOutcrop", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(stage.SoloTaskName, "AutoFight", StringComparison.OrdinalIgnoreCase))
             {
                 return StageRole.Combat;
@@ -428,24 +500,30 @@ public static class StagePartyResolver
     }
 
     /// <summary>
-    /// 为未手动指定队伍的阶段自动匹配本号默认队伍名（绝不覆盖用户手动填好的阶段队伍）
+    /// 为未手动指定队伍的阶段自动匹配 6 场景本号默认队伍（支持优雅继承：秘境队为空回退战斗队，首领队为空回退秘境/战斗队！）
     /// </summary>
     public static string ResolveDefaultParty(FarmStage? stage, Contracts.AccountFarmPreference? pref)
     {
         if (stage == null || pref == null) return string.Empty;
         if (!string.IsNullOrWhiteSpace(stage.PartyName)) return stage.PartyName.Trim();
 
+        string combat = (pref.CombatPartyName ?? string.Empty).Trim();
+        string domain = !string.IsNullOrWhiteSpace(pref.DomainPartyName) ? pref.DomainPartyName.Trim() : combat;
+        string boss = !string.IsNullOrWhiteSpace(pref.BossPartyName) ? pref.BossPartyName.Trim() : domain;
+
         return ClassifyStage(stage) switch
         {
             StageRole.Mining => (pref.MiningPartyName ?? string.Empty).Trim(),
-            StageRole.Combat => (pref.CombatPartyName ?? string.Empty).Trim(),
+            StageRole.Combat => combat,
             StageRole.Gather => (pref.GatherPartyName ?? string.Empty).Trim(),
+            StageRole.Domain => domain,
+            StageRole.Boss => boss,
             _ => string.Empty
         };
     }
 
     /// <summary>
-    /// 批量给计划中的所有未填队伍阶段补齐当前账号的自动切队设置，并返回本次自动注入换队的阶段列表（便于明确回报给用户确认生效！）
+    /// 批量给计划中的所有未填队伍阶段补齐 6 场景默认队伍（地脉花同时自动补齐好感队！）
     /// </summary>
     public static List<(string GroupName, string PartyName, StageRole Role)> ApplyDefaultParties(FarmPlan? plan, Contracts.AccountFarmPreference? pref)
     {
@@ -454,6 +532,13 @@ public static class StagePartyResolver
 
         foreach (var stage in plan.Stages)
         {
+            if (stage.TaskKind == FarmTaskKinds.AutoLeyLine &&
+                string.IsNullOrWhiteSpace(stage.FriendshipPartyName) &&
+                !string.IsNullOrWhiteSpace(pref.FriendshipPartyName))
+            {
+                stage.FriendshipPartyName = pref.FriendshipPartyName.Trim();
+            }
+
             if (!string.IsNullOrWhiteSpace(stage.PartyName)) continue;
             var role = ClassifyStage(stage);
             string resolved = ResolveDefaultParty(stage, pref);

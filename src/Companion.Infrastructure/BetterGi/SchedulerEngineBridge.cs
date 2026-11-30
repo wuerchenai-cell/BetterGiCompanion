@@ -24,7 +24,7 @@ namespace Companion.Infrastructure.BetterGi;
 public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
 {
     public const string JsFolderName = "HudTimeScheduler";
-    public const int CurrentEngineVersion = 8;
+    public const int CurrentEngineVersion = 9;
     public static readonly string[] BundledAutoFightFiles =
     {
         "通用全角色循环(伴随内置).txt",
@@ -199,6 +199,10 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             string kind = st.TryGetValue("taskKind", out var kv) ? Convert.ToString(kv) ?? "pathing" : "pathing";
             string group = st.TryGetValue("groupName", out var gv) ? Convert.ToString(gv) ?? "" : "";
             string solo = st.TryGetValue("soloTaskName", out var sv) ? Convert.ToString(sv) ?? "" : "";
+            string dom = st.TryGetValue("domainName", out var dv) ? Convert.ToString(dv) ?? "" : "";
+            string ley = st.TryGetValue("leyLineType", out var lv) ? Convert.ToString(lv) ?? "" : "";
+            string boss = st.TryGetValue("bossName", out var bv) ? Convert.ToString(bv) ?? "" : "";
+            string rounds = st.TryGetValue("roundCount", out var rdv) ? Convert.ToString(rdv) ?? "0" : "0";
             string mins = st.TryGetValue("durationMinutes", out var mv) ? Convert.ToString(mv) ?? "0" : "0";
             string tItem = st.TryGetValue("targetItemName", out var tiv) ? Convert.ToString(tiv) ?? "" : "";
             string tCnt = st.TryGetValue("targetItemCount", out var tcv) ? Convert.ToString(tcv) ?? "0" : "0";
@@ -211,7 +215,7 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 rCnt = arr.Count;
                 if (rCnt > 0) { rFirst = arr[0]; rLast = arr[^1]; }
             }
-            sb.Append($"{kind}|{group}|{solo}|{mins}|{tItem}|{tCnt}|{party}|{rCnt}|{rFirst}|{rLast};");
+            sb.Append($"{kind}|{group}|{solo}|{dom}|{ley}|{boss}|{rounds}|{mins}|{tItem}|{tCnt}|{party}|{rCnt}|{rFirst}|{rLast};");
         }
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToHexString(hash)[..16];
@@ -515,6 +519,110 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 ["targetItemCount"] = 0,
                 ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
                 ["routes"] = new List<string> { $"[独立任务] {stage.GroupName}" }
+            });
+        }
+
+        if (kind == FarmTaskKinds.AutoDomain)
+        {
+            string domain = string.IsNullOrWhiteSpace(stage.DomainName) ? stage.GroupName : stage.DomainName.Trim();
+            if (string.IsNullOrWhiteSpace(domain))
+                return OperationResult<Dictionary<string, object>>.Fail("请指定要刷取的秘境名称。");
+            int rounds = Math.Max(0, stage.RoundCount);
+            stage.RouteCount = Math.Max(1, rounds == 0 ? 1 : rounds);
+            return OperationResult<Dictionary<string, object>>.Success(new Dictionary<string, object>
+            {
+                ["taskKind"] = FarmTaskKinds.AutoDomain,
+                ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? $"秘境·{domain}" : stage.GroupName,
+                ["sourceKey"] = $"domain:{domain}",
+                ["domainName"] = domain,
+                ["roundCount"] = rounds,
+                ["sundaySelectedValue"] = stage.SundaySelectedValue > 0 ? stage.SundaySelectedValue.ToString() : string.Empty,
+                ["autoArtifactSalvage"] = stage.AutoArtifactSalvage,
+                ["allowFragileResin"] = stage.AllowFragileResin,
+                ["durationMinutes"] = 0,
+                ["targetItemName"] = string.Empty,
+                ["targetItemCount"] = 0,
+                ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
+                ["routes"] = new List<string> { $"[秘境] {domain} ({(rounds > 0 ? $"{rounds}次" : "清体力")})" }
+            });
+        }
+
+        if (kind == FarmTaskKinds.AutoLeyLine)
+        {
+            string leyType = string.IsNullOrWhiteSpace(stage.LeyLineType) ? "藏金之花" : stage.LeyLineType.Trim();
+            string country = string.IsNullOrWhiteSpace(stage.LeyLineCountry) ? "蒙德" : stage.LeyLineCountry.Trim();
+            int rounds = Math.Max(0, stage.RoundCount);
+            stage.RouteCount = Math.Max(1, rounds == 0 ? 1 : rounds);
+            return OperationResult<Dictionary<string, object>>.Success(new Dictionary<string, object>
+            {
+                ["taskKind"] = FarmTaskKinds.AutoLeyLine,
+                ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? $"地脉·{leyType}" : stage.GroupName,
+                ["sourceKey"] = $"leyline:{leyType}",
+                ["leyLineType"] = leyType,
+                ["leyLineCountry"] = country,
+                ["roundCount"] = rounds,
+                ["allowFragileResin"] = stage.AllowFragileResin,
+                ["durationMinutes"] = 0,
+                ["targetItemName"] = string.Empty,
+                ["targetItemCount"] = 0,
+                ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
+                ["friendshipPartyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.FriendshipPartyName),
+                ["routes"] = new List<string> { $"[地脉] {country}·{leyType} ({(rounds > 0 ? $"{rounds}次" : "清体力")})" }
+            });
+        }
+
+        if (kind == FarmTaskKinds.AutoBoss)
+        {
+            string boss = string.IsNullOrWhiteSpace(stage.BossName) ? stage.GroupName : stage.BossName.Trim();
+            if (string.IsNullOrWhiteSpace(boss))
+                return OperationResult<Dictionary<string, object>>.Fail("请指定要讨伐的首领 BOSS 名称。");
+            int rounds = Math.Max(1, stage.RoundCount);
+            stage.RouteCount = rounds;
+            return OperationResult<Dictionary<string, object>>.Success(new Dictionary<string, object>
+            {
+                ["taskKind"] = FarmTaskKinds.AutoBoss,
+                ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? $"首领·{boss}" : stage.GroupName,
+                ["sourceKey"] = $"boss:{boss}",
+                ["bossName"] = boss,
+                ["roundCount"] = rounds,
+                ["allowFragileResin"] = stage.AllowFragileResin,
+                ["durationMinutes"] = 0,
+                ["targetItemName"] = string.Empty,
+                ["targetItemCount"] = 0,
+                ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
+                ["routes"] = new List<string> { $"[首领] {boss} ({rounds}次)" }
+            });
+        }
+
+        if (kind == FarmTaskKinds.AutoStygian)
+        {
+            stage.RouteCount = 1;
+            return OperationResult<Dictionary<string, object>>.Success(new Dictionary<string, object>
+            {
+                ["taskKind"] = FarmTaskKinds.AutoStygian,
+                ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? "幽境危战" : stage.GroupName,
+                ["sourceKey"] = "stygian:auto",
+                ["durationMinutes"] = 0,
+                ["targetItemName"] = string.Empty,
+                ["targetItemCount"] = 0,
+                ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),
+                ["routes"] = new List<string> { "[幽境危战]" }
+            });
+        }
+
+        if (kind == FarmTaskKinds.ClaimDaily)
+        {
+            stage.RouteCount = 1;
+            return OperationResult<Dictionary<string, object>>.Success(new Dictionary<string, object>
+            {
+                ["taskKind"] = FarmTaskKinds.ClaimDaily,
+                ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? "领取历练点奖励" : stage.GroupName,
+                ["sourceKey"] = "claim:daily",
+                ["durationMinutes"] = 0,
+                ["targetItemName"] = string.Empty,
+                ["targetItemCount"] = 0,
+                ["partyName"] = string.Empty,
+                ["routes"] = new List<string> { "[日常] 领取历练点奖励" }
             });
         }
 

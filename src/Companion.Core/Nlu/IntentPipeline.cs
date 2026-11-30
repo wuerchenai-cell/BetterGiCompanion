@@ -18,8 +18,26 @@ public static partial class IntentPipeline
     [GeneratedRegex(@"^(?:排队|接着刷|稍后刷|后面刷)\s*(?:刷|采|打|挖)?\s*(.+)$", RegexOptions.Compiled)]
     private static partial Regex EnqueuePrefixRegex();
 
-    [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|帮我刷|给我刷|刷一下|采一下|打一下|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^，,。；;！!]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|帮我刷|给我刷|连刷|刷一下|采一下|打一下|先刷|运行|执行|跑一下|跑|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^。；;！!]+)", RegexOptions.Compiled)]
     private static partial Regex FarmActionRegex();
+
+    [GeneratedRegex(@"^(?:列出|浏览|找|找一下|查一下|看看有哪些|有哪些)\s*(配置组|原生配置组|秘境|副本|地脉|首领|BOSS|JS|脚本|特产|地方特产|怪物|魔物|矿石|矿物|食材|锄地|全部)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex BrowseCatalogRegex();
+
+    [GeneratedRegex(@"(?:每隔?|定时)\s*(\d+)\s*(?:分钟|分)\s*(?:汇报|播报|发进度|报一次|发状态)|(?:定时汇报|定时播报|自动汇报)\s*(\d+)\s*(?:分钟|分)?", RegexOptions.Compiled)]
+    private static partial Regex SetAutoReportRegex();
+
+    [GeneratedRegex(@"(?:然后|接着|再|顺便)\s*(?:去)?(?:刷|采|打|挖|跑)|[、+]|(?:\s+(?:和|跟|以及)\s+)|(?:和|跟|以及)(?=[\u4e00-\u9fa5A-Za-z])", RegexOptions.Compiled)]
+    private static partial Regex MultiTargetSplitRegex();
+
+    [GeneratedRegex(@"(\d+(?:\.\d+)?)\s*(?:小时|钟头|h|hr|hrs)", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex SegHoursRegex();
+
+    [GeneratedRegex(@"(\d+)\s*(?:分钟|分|min|mins|m)(?![a-zA-Z])", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
+    private static partial Regex SegMinutesRegex();
+
+    [GeneratedRegex(@"(\d+)\s*(?:个|件|朵|颗|块|只|株|份|次|把|轮|遍)", RegexOptions.Compiled)]
+    private static partial Regex SegCountRegex();
 
     [GeneratedRegex(@"(?:查背包|背包|查一下背包|查库存|看看有几个)\s*(.*)$", RegexOptions.Compiled)]
     private static partial Regex InventoryRegex();
@@ -57,11 +75,39 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 2：纯菜单/帮助
-        if (text is "菜单" or "帮助" or "指令" or "功能" or "help" or "menu")
+        // 守卫 2：纯菜单/帮助/指令集
+        if (text is "菜单" or "帮助" or "指令" or "指令集" or "指令列表" or "口令" or "命令" or "用法" or "功能" or "功能列表" or "怎么用" or "help" or "menu")
         {
             intents.Add(new ParsedIntent(IntentKind.Menu, 1.0, "ExactMenu", slots));
             return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 2b：浏览目录（如「列出 特产」「找 怪物」「有哪些配置组」）
+        var browseM = BrowseCatalogRegex().Match(text);
+        if (browseM.Success && !string.IsNullOrWhiteSpace(browseM.Groups[1].Value))
+        {
+            slots.FarmTargetQuery = browseM.Groups[1].Value.Trim();
+            intents.Add(new ParsedIntent(IntentKind.BrowseCatalog, 0.96, "BrowseCatalog", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 2c：手机远程设定/关闭定时进度播报
+        if (text is "关闭定时汇报" or "取消定时汇报" or "关闭自动汇报" or "别自动汇报" or "取消定时播报" or "关闭定时播报")
+        {
+            slots.AutoReportIntervalMinutes = 0;
+            intents.Add(new ParsedIntent(IntentKind.SetAutoReport, 0.98, "DisableAutoReport", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        var reportM = SetAutoReportRegex().Match(text);
+        if (reportM.Success)
+        {
+            string numStr = !string.IsNullOrEmpty(reportM.Groups[1].Value) ? reportM.Groups[1].Value : reportM.Groups[2].Value;
+            if (int.TryParse(numStr, out int repMin))
+            {
+                slots.AutoReportIntervalMinutes = Math.Clamp(repMin, 0, 240);
+                intents.Add(new ParsedIntent(IntentKind.SetAutoReport, 0.96, "SetAutoReport", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
         }
 
         // 守卫 3：精准控制直达词（注意 Bug-32：「继续刷」始终走恢复暂停，绝不绕过冷却！）
@@ -130,6 +176,48 @@ public static partial class IntentPipeline
             slots.FarmTargetQuery = text.Replace("清冷却", "").Replace("重置冷却", "").Replace("清空冷却", "").Trim();
             intents.Add(new ParsedIntent(IntentKind.ClearCooldown, 0.95, "ClearCooldown", slots));
             return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 3b：今日秘境日历、历练点、幽境危战、多账号全自动巡航（支持叠加完后关机/休眠）
+        if (text is "今日秘境" or "今天秘境" or "今日天赋" or "今天开什么本" or "今天开啥本" or "今天刷什么天赋" or "今天刷啥天赋" or "今日开放" ||
+            text.Contains("今天开哪些") || text.Contains("今天开什么天赋") || text.Contains("今日开放秘境"))
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryTodayDomains, 0.98, "TodayDomains", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        if (text is "领历练点" or "领取历练点" or "领取历练点奖励" or "领日常" or "领日常奖励" or "领委托奖励")
+        {
+            intents.Add(new ParsedIntent(IntentKind.ClaimDailyRewards, 0.98, "ClaimDailyRewards", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        if (text is "幽境危战" or "打幽境危战" or "刷幽境危战" or "自动幽境危战")
+        {
+            intents.Add(new ParsedIntent(IntentKind.RunAutoStygian, 0.98, "RunAutoStygian", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        if (text is "取消巡航" or "停止巡航" or "中止巡航" or "取消多号巡航")
+        {
+            intents.Add(new ParsedIntent(IntentKind.CancelMultiAccountAutopilot, 0.98, "CancelAutopilot", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        if (text.Contains("全号") || text.Contains("所有号") || text.Contains("全部账号") || text.Contains("全部号") || text.Contains("多号巡航"))
+        {
+            bool looksLikeAutopilot = text.Contains("日常") || text.Contains("一条龙") || text.Contains("清体力") ||
+                                      text.Contains("地脉") || text.Contains("摩拉") || text.Contains("经验") ||
+                                      text.Contains("巡航") || text.Contains("秘境");
+            if (looksLikeAutopilot)
+            {
+                if (text.Contains("地脉") || text.Contains("摩拉") || text.Contains("经验"))
+                    slots.AutopilotMode = text.Contains("经验") ? "清体力地脉(经验书)" : "清体力地脉(摩拉)";
+                else if (text.Contains("清体力") || text.Contains("秘境"))
+                    slots.AutopilotMode = "清体力秘境";
+                else
+                    slots.AutopilotMode = "一条龙";
+                intents.Add(new ParsedIntent(IntentKind.StartMultiAccountAutopilot, 0.97, "StartMultiAccountAutopilot", slots));
+                if (slots.PostPowerAction.HasValue)
+                    intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithAutopilot", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
         }
 
         // 守卫 4：有未过期上下文时的肯定确认/取消/序号选择（Bug-12）
@@ -210,27 +298,34 @@ public static partial class IntentPipeline
             intents.Add(new ParsedIntent(IntentKind.QueryWhoUsesMaterial, 0.95, "WhoUsesMaterial", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
-        if (text.Contains("突破") || text.Contains("培养") || text.Contains("要啥材料") || text.Contains("用啥材料") || text.StartsWith("养"))
+        bool isDirectCharFarm = text.StartsWith("直接养", StringComparison.Ordinal) ||
+                                text.StartsWith("一键养", StringComparison.Ordinal) ||
+                                text.Contains("材料全刷", StringComparison.Ordinal) ||
+                                text.Contains("全刷材料", StringComparison.Ordinal) ||
+                                (text.StartsWith("给", StringComparison.Ordinal) && text.Contains("刷材料", StringComparison.Ordinal));
+        if (isDirectCharFarm || text.Contains("突破") || text.Contains("培养") || text.Contains("要啥材料") || text.Contains("用啥材料") || text.StartsWith("养"))
         {
-            var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: false);
+            var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: true);
             if (ch != null)
             {
                 slots.FarmTargetQuery = ch.Name;
-                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, "CharacterBuild", slots));
+                slots.AutoExecuteCharacterBuild = isDirectCharFarm;
+                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectCharFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
             // 即使未来遇到尚未录入的新角色，发送「养 xxx / xxx 突破」也不再装糊涂回「没听懂」，而是明确交由角色培养处理器给出友好提示！
             string fallbackChar = text
                 .Replace("培养", "").Replace("突破材料", "").Replace("突破", "")
-                .Replace("要啥材料", "").Replace("用啥材料", "").Replace("材料", "");
-            if (fallbackChar.StartsWith("我要养", StringComparison.Ordinal)) fallbackChar = fallbackChar[3..];
-            else if (fallbackChar.StartsWith("想养", StringComparison.Ordinal) || fallbackChar.StartsWith("帮我养", StringComparison.Ordinal))
-                fallbackChar = fallbackChar.StartsWith("帮我养") ? fallbackChar[3..] : fallbackChar[2..];
-            else if (fallbackChar.StartsWith("养", StringComparison.Ordinal)) fallbackChar = fallbackChar[1..];
+                .Replace("要啥材料", "").Replace("用啥材料", "").Replace("刷材料", "").Replace("材料全刷", "").Replace("材料", "");
+            foreach (string pre in new[] { "直接养", "一键养", "我要养", "帮我养", "帮我把", "想养", "养", "给" })
+            {
+                if (fallbackChar.StartsWith(pre, StringComparison.Ordinal)) { fallbackChar = fallbackChar[pre.Length..]; break; }
+            }
             fallbackChar = fallbackChar.Trim();
             if (fallbackChar.Length >= 2 && fallbackChar.Length <= 8)
             {
                 slots.FarmTargetQuery = fallbackChar;
+                slots.AutoExecuteCharacterBuild = isDirectCharFarm;
                 intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.85, "CharacterBuildUnlisted", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
@@ -297,18 +392,42 @@ public static partial class IntentPipeline
 
                 if (!string.IsNullOrWhiteSpace(rawFarmTarget))
                 {
-                    slots.FarmTargetQuery = CleanFarmTargetPhrase(rawFarmTarget);
-                    if (!string.IsNullOrWhiteSpace(slots.FarmTargetQuery))
+                    // 先检查是否包含自然多目标连刷（如「刷 慕风蘑菇 和 风车菊」「先刷 水晶块 30分钟，再刷 植绒草 50个」）
+                    // 注意：先剥离逗号后的完后电源/定时短语再切分，避免把「刷完关机」误切进目标列表！
+                    string rawWithoutTail = Regex.Replace(rawFarmTarget, @"[，,]\s*(?:刷完|跑完|打完|采完|完后|然后关机|然后休眠|\d+(?:\.\d+)?\s*(?:小时|分钟|分|h|m)\s*(?:以?后)?(?:帮我)?(?:停|暂停|停止)).*$", "", RegexOptions.IgnoreCase);
+                    var multiSegs = TryExtractMultiFarmSegments(rawWithoutTail);
+                    if (multiSegs.Count >= 2)
                     {
+                        // 「先刷 A 再刷 B」属于有序多段连刷，而非插队（仅显式带「插队」才走插队）
+                        if (farmKind == IntentKind.FarmInterrupt && !text.Contains("插队", StringComparison.Ordinal) && !text.Contains("插个队", StringComparison.Ordinal))
+                        {
+                            farmKind = IntentKind.FarmStart;
+                        }
+                        slots.MultiFarmTargets = multiSegs;
+                        slots.FarmTargetQuery = multiSegs[0].TargetQuery;
                         if (slots.PcTargetSwitchOther || !string.IsNullOrWhiteSpace(slots.PcTargetAccountQuery))
-                        {
-                            intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithFarm", slots));
-                        }
+                            intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithMultiFarm", slots));
                         else
-                        {
-                            intents.Add(new ParsedIntent(farmKind, 0.92, "FarmTarget", slots));
-                        }
+                            intents.Add(new ParsedIntent(farmKind, 0.94, "MultiFarmTargets", slots));
                         hasFarmAction = true;
+                    }
+                    else
+                    {
+                        // 单目标时只保留首个逗号前的核心目标短语，避免把逗号后的辅助子句混入材料名
+                        string singleRaw = rawWithoutTail.Split(new[] { '，', ',' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? rawWithoutTail;
+                        slots.FarmTargetQuery = CleanFarmTargetPhrase(singleRaw);
+                        if (!string.IsNullOrWhiteSpace(slots.FarmTargetQuery))
+                        {
+                            if (slots.PcTargetSwitchOther || !string.IsNullOrWhiteSpace(slots.PcTargetAccountQuery))
+                            {
+                                intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithFarm", slots));
+                            }
+                            else
+                            {
+                                intents.Add(new ParsedIntent(farmKind, 0.92, "FarmTarget", slots));
+                            }
+                            hasFarmAction = true;
+                        }
                     }
                 }
             }
@@ -338,19 +457,68 @@ public static partial class IntentPipeline
         return BuildReport(rawInput, text, slots, intents);
     }
 
+    private static List<FarmTargetSegment> TryExtractMultiFarmSegments(string rawPhrase)
+    {
+        var result = new List<FarmTargetSegment>();
+        if (string.IsNullOrWhiteSpace(rawPhrase)) return result;
+
+        // 仅当存在明确的多目标连接词（再刷/然后刷/接着刷/和/跟/以及/、/+）时才触发多段拆分
+        string normalized = rawPhrase
+            .Replace("连着刷", "")
+            .Replace("一起刷", "")
+            .Replace("，再", " 再")
+            .Replace(",再", " 再")
+            .Replace("，然后", " 然后")
+            .Replace(",然后", " 然后")
+            .Replace("，接着", " 接着")
+            .Replace(",接着", " 接着");
+        if (!MultiTargetSplitRegex().IsMatch(normalized)) return result;
+
+        var parts = MultiTargetSplitRegex().Split(normalized);
+        foreach (string rawPart in parts)
+        {
+            string p = rawPart.Trim(' ', '，', ',', '、', '。');
+            if (string.IsNullOrWhiteSpace(p)) continue;
+
+            int segMins = 0;
+            var hm = SegHoursRegex().Match(p);
+            if (hm.Success && double.TryParse(hm.Groups[1].Value, out double hrs) && hrs > 0)
+                segMins = (int)Math.Round(hrs * 60);
+            else
+            {
+                var mm = SegMinutesRegex().Match(p);
+                if (mm.Success && int.TryParse(mm.Groups[1].Value, out int mins) && mins > 0)
+                    segMins = mins;
+            }
+
+            int segCnt = 0;
+            var cm = SegCountRegex().Match(p);
+            if (cm.Success && int.TryParse(cm.Groups[1].Value, out int cnt) && cnt > 0)
+                segCnt = cnt;
+
+            string cleanedName = CleanFarmTargetPhrase(p);
+            if (!string.IsNullOrWhiteSpace(cleanedName) && cleanedName.Length >= 2)
+            {
+                result.Add(new FarmTargetSegment(cleanedName, segMins, segCnt));
+            }
+        }
+        return result.Count >= 2 ? result : new List<FarmTargetSegment>();
+    }
+
     private static string CleanFarmTargetPhrase(string phrase)
     {
         string s = (phrase ?? string.Empty).Trim();
-        // 剥离时长、件数、电源尾句与口语助词
+        // 剥离时长、件数/次数、电源尾句与口语助词
         s = Regex.Replace(s, @"\d+(?:\.\d+)?\s*(?:小时|钟头|分钟|分|h|hr|hrs|min|mins|m)(?![a-zA-Z])", " ", RegexOptions.IgnoreCase);
-        s = Regex.Replace(s, @"\d+\s*(?:个|件|朵|颗|块|只|株|份)", " ");
-        s = Regex.Replace(s, @"(?:刷完|跑完|打完|采完|完后).*$", " ");
+        s = Regex.Replace(s, @"\d+\s*(?:个|件|朵|颗|块|只|株|份|次|把|轮|遍)", " ");
+        s = Regex.Replace(s, @"(?:清体力|清树脂|刷完|跑完|打完|采完|完后).*$", " ");
         s = Regex.Replace(s, @"(?:今早|明早|明天|今晚|晚上|夜里|下午|上午|凌晨)?\s*\d{1,2}\s*(?:点|:|：).*$", " ");
-        foreach (var noise in new[] { "一点", "一些", "点儿", "一下", "吧", "呗", "呀", "啊", "哦", "这个", "那个" })
+        foreach (var noise in new[] { "一点", "一些", "点儿", "一下", "吧", "呗", "呀", "啊", "哦", "这个", "那个", "清体力", "清树脂" })
         {
             s = s.Replace(noise, " ", StringComparison.Ordinal);
         }
-        // 剥离“去蒙德/去至冬”地区介词前缀
+        // 剥离“去蒙德/去至冬”地区介词前缀（先 Trim 再剥离，防止前导空格使 ^ 失效！）
+        s = s.Trim();
         s = Regex.Replace(s, @"^(?:去|到)?(?:蒙德|璃月|稻妻|须弥|枫丹|纳塔|挪德卡莱|至冬)(?:采集|采|刷|打|挖)?", "");
         s = Regex.Replace(s, @"\s+", " ").Trim();
         return s;

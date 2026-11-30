@@ -10,24 +10,33 @@ using Companion.Core.StateMachine;
 namespace Companion.Core.Contracts;
 
 /// <summary>
-/// 分账号专属刷图偏好（严格按 AccountKey 隔离，绝不串号！）：
-/// 控制每个账号是否有草神（避免无草神小号误选草神专属路线）以及挖矿/打怪/采花各自对应的自动切换队伍名。
+/// 分账号专属 6 场景刷图与队伍偏好（严格按 AccountKey 隔离，绝不串号！）：
+/// 支持采矿、大世界战斗、特产采集、秘境副本、首领 BOSS 与地脉好感队（留空自动继承，零配置负担）。
 /// </summary>
 public sealed class AccountFarmPreference
 {
-    /// <summary>null=自动识别（未检测到纳西妲前默认走安全通用无草神路线；日志识别到纳西妲后自动标为 true）；true=有草神；false=无草神</summary>
+    /// <summary>null=自动识别；true=有草神；false=无草神</summary>
     public bool? HasNahida { get; set; }
     /// <summary>挖矿 / 敲矿石任务自动切换的队伍名</summary>
     public string MiningPartyName { get; set; } = string.Empty;
-    /// <summary>打怪 / 魔物 / 锄地 / 秘境任务自动切换的队伍名</summary>
+    /// <summary>打怪 / 魔物 / 锄地任务自动切换的队伍名</summary>
     public string CombatPartyName { get; set; } = string.Empty;
     /// <summary>采集地方特产 / 植物任务自动切换的队伍名</summary>
     public string GatherPartyName { get; set; } = string.Empty;
+    /// <summary>秘境副本（圣遗物/天赋/武器）主力队伍名（留空自动继承 CombatPartyName）</summary>
+    public string DomainPartyName { get; set; } = string.Empty;
+    /// <summary>40 体力首领 BOSS / 幽境危战攻坚队伍名（留空自动继承 DomainPartyName 或 CombatPartyName）</summary>
+    public string BossPartyName { get; set; } = string.Empty;
+    /// <summary>地脉花领奖自动切换的好感队伍名（选填）</summary>
+    public string FriendshipPartyName { get; set; } = string.Empty;
 
     public bool HasAnyPartyConfigured =>
         !string.IsNullOrWhiteSpace(MiningPartyName) ||
         !string.IsNullOrWhiteSpace(CombatPartyName) ||
-        !string.IsNullOrWhiteSpace(GatherPartyName);
+        !string.IsNullOrWhiteSpace(GatherPartyName) ||
+        !string.IsNullOrWhiteSpace(DomainPartyName) ||
+        !string.IsNullOrWhiteSpace(BossPartyName) ||
+        !string.IsNullOrWhiteSpace(FriendshipPartyName);
 }
 
 /// <summary>
@@ -245,7 +254,16 @@ public interface ICooldownStore
 }
 
 /// <summary>
-/// AI 意图兜底客户端端口（可选 OpenAI 兼容大模型）
+/// L3 大模型 Agent 增强上下文（近 6 轮对话历史、当前账号 6 场景队伍、冷却状态、今日开放秘境与动态检索候选）
+/// </summary>
+public sealed record AiAgentContext(
+    IReadOnlyList<(string Role, string Content)> RecentHistory,
+    string TodayOpenDomainsSummary,
+    string AccountPartiesSummary,
+    IReadOnlyList<string> ActiveCooldownNames);
+
+/// <summary>
+/// AI 意图兜底客户端端口（可选 OpenAI 兼容大模型，支持多轮上下文规划与连通性检测）
 /// </summary>
 public interface IAiIntentClient
 {
@@ -255,6 +273,11 @@ public interface IAiIntentClient
         SessionSnapshot currentState,
         IReadOnlyList<string> sampleTargetNames,
         IReadOnlyList<string> accountLabels,
+        CancellationToken ct = default,
+        AiAgentContext? extraContext = null);
+
+    Task<(bool Ok, string Message)> TestConnectionAsync(
+        CompanionSettings settings,
         CancellationToken ct = default);
 }
 
@@ -314,5 +337,6 @@ public interface IRemoteBotGateway : IDisposable
     void Start();
     void Stop();
     Task<bool> SendProactiveMessageAsync(string content);
+    Task<bool> SendProactiveImageAlertAsync(string content, byte[]? jpegBytes) => SendProactiveMessageAsync(content);
     Task<(bool Ok, string Message)> SyncRemoteMenusAsync(int? groupMenuPage = null, bool force = false, CancellationToken ct = default);
 }

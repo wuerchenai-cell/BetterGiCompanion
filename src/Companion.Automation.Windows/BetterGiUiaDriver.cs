@@ -213,9 +213,22 @@ public static class BetterGiUiaDriver
             if (!IsOnOneDragonPage(root))
                 return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "NotOnOneDragonPage", Message = "未能切换到 BetterGI「一条龙」页面" });
 
-            Thread.Sleep(240);
-            var startBtn = WaitFindButton(root, new[] { "启动", "开始", "运行", "Start", "Run" }, new[] { "启动停止", "添加", "新增", "保存", "连续执行" }, 2200);
-            if (startBtn == null) return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "StartBtnNotFound", Message = "未找到一条龙启动按钮" });
+            Thread.Sleep(260);
+            var startBtn = WaitFindOneDragonStartButton(root, 2800, trace);
+            if (startBtn == null)
+            {
+                // 茶包版/0.67.x 兼容：切页重刷一次再查，避免异步界面尚未渲染完成
+                ClickNavEntry(root, hwnd, new[] { "启动", "Home", "Start" }, trace);
+                Thread.Sleep(320);
+                ClickNavEntry(root, hwnd, new[] { "一条龙", "OneDragon", "One-Dragon" }, trace);
+                Thread.Sleep(350);
+                startBtn = WaitFindOneDragonStartButton(root, 2600, trace);
+            }
+            if (startBtn == null)
+            {
+                DumpVisibleButtonsForTrace(root, trace);
+                return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "StartBtnNotFound", Message = "未找到一条龙启动按钮（可在 BetterGI 更新日志/诊断文件查看当前页面按钮名称）" });
+            }
 
             if (ClickButton(startBtn, hwnd, trace))
             {
@@ -386,19 +399,134 @@ public static class BetterGiUiaDriver
 
     private static bool IsOnOneDragonPage(AutomationElement root)
     {
-        // Bug-07 修复：严格校验一条龙页面特征，绝不只凭任意页面的 ComboBox 误判！
+        // Bug-07 & 茶包版 0.67.2 兼容：严格区分调度器页面，同时兼容新版/茶包版一条龙按钮与标题
         if (IsOnSchedulerPage(root)) return false;
         try
         {
             bool hasOneDragonFeature =
-                FindFastByExactName(root, new[] { "新增配置", "一条龙配置", "任务列表", "领取邮件", "领取每日委托奖励", "合成浓缩树脂" }) != null;
+                FindFastByExactName(root, new[] { "新增配置", "一条龙配置", "任务列表", "领取邮件", "领取每日委托奖励", "合成浓缩树脂", "开始一条龙", "运行一条龙", "一键启动" }) != null;
             if (hasOneDragonFeature) return true;
 
             bool hasCombo = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox)) != null;
-            bool hasStartBtn = FindExactButton(root, new[] { "启动", "开始", "运行", "Start", "Run" }, new[] { "启动停止", "连续执行" }) != null;
+            bool hasStartBtn = FindOneDragonStartButton(root) != null;
             return hasCombo && hasStartBtn;
         }
         catch { return false; }
+    }
+
+    private static AutomationElement? WaitFindOneDragonStartButton(AutomationElement root, int timeoutMs, StringBuilder trace)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var b = FindOneDragonStartButton(root);
+            if (b != null)
+            {
+                trace.AppendLine($"  -> Matched OneDragon button: Name=\"{b.Current.Name}\" AutoId=\"{b.Current.AutomationId}\"");
+                return b;
+            }
+            Thread.Sleep(160);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 三级泛化查找一条龙启动按钮（全面兼容官方版、0.67.2 茶包版及改版 UI）：
+    /// 1. 精确按钮名；2. 按钮自身 Name / AutomationId / 子 TextBlock 包含启动/开始/运行词（排除新增/保存/停止/左侧导航等干扰）。
+    /// </summary>
+    private static AutomationElement? FindOneDragonStartButton(AutomationElement root)
+    {
+        string[] exactNames = { "开始一条龙", "运行一条龙", "开始运行", "立即运行", "一键启动", "启动", "开始", "运行", "Start", "Run" };
+        string[] excludes = { "启动停止", "添加", "新增", "新建", "删除", "保存", "连续执行", "停止", "取消", "导入", "导出", "打开", "刷新", "编辑", "复制", "重命名", "设置" };
+
+        var exact = FindExactButton(root, exactNames, excludes);
+        if (exact != null) return exact;
+
+        try
+        {
+            var allBtns = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            AutomationElement? bestVisible = null;
+            AutomationElement? bestOffscreen = null;
+            double bestScore = -1;
+
+            for (int i = 0; i < allBtns.Count; i++)
+            {
+                var btn = allBtns[i];
+                if (btn == null || !btn.Current.IsEnabled) continue;
+
+                string text = ExtractButtonLabel(btn);
+                string autoId = btn.Current.AutomationId ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(text) && string.IsNullOrWhiteSpace(autoId)) continue;
+                if (excludes.Any(ex => text.Contains(ex, StringComparison.OrdinalIgnoreCase))) continue;
+
+                double score = 0;
+                if (text.Contains("一条龙", StringComparison.OrdinalIgnoreCase) &&
+                    (text.Contains("开始", StringComparison.OrdinalIgnoreCase) || text.Contains("运行", StringComparison.OrdinalIgnoreCase) || text.Contains("启动", StringComparison.OrdinalIgnoreCase)))
+                    score = 100;
+                else if (text.Contains("开始运行", StringComparison.OrdinalIgnoreCase) || text.Contains("立即启动", StringComparison.OrdinalIgnoreCase) || text.Contains("一键启动", StringComparison.OrdinalIgnoreCase))
+                    score = 90;
+                else if (text.Contains("启动", StringComparison.OrdinalIgnoreCase) || text.Contains("开始", StringComparison.OrdinalIgnoreCase) || text.Contains("运行", StringComparison.OrdinalIgnoreCase))
+                    score = 70;
+                else if (autoId.Contains("Start", StringComparison.OrdinalIgnoreCase) || autoId.Contains("RunOneDragon", StringComparison.OrdinalIgnoreCase))
+                    score = 60;
+
+                if (score <= 0) continue;
+
+                // 避开最左侧导航栏（如「启动」导航项往往位于窗口最左侧 180px 内）
+                var rect = btn.Current.BoundingRectangle;
+                var winRect = root.Current.BoundingRectangle;
+                if (!rect.IsEmpty && !winRect.IsEmpty && (rect.Left - winRect.Left) < 190 && text == "启动")
+                    continue;
+
+                if (!btn.Current.IsOffscreen && score > bestScore)
+                {
+                    bestScore = score;
+                    bestVisible = btn;
+                }
+                else if (bestOffscreen == null)
+                {
+                    bestOffscreen = btn;
+                }
+            }
+            return bestVisible ?? bestOffscreen;
+        }
+        catch { return null; }
+    }
+
+    private static string ExtractButtonLabel(AutomationElement btn)
+    {
+        string name = (btn.Current.Name ?? string.Empty).Trim();
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        try
+        {
+            var texts = btn.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+            var sb = new StringBuilder();
+            for (int i = 0; i < texts.Count; i++)
+            {
+                string t = (texts[i].Current.Name ?? string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(t)) sb.Append(t);
+            }
+            return sb.ToString();
+        }
+        catch { return string.Empty; }
+    }
+
+    private static void DumpVisibleButtonsForTrace(AutomationElement root, StringBuilder trace)
+    {
+        try
+        {
+            var allBtns = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            var names = new System.Collections.Generic.List<string>();
+            for (int i = 0; i < allBtns.Count && names.Count < 25; i++)
+            {
+                string lbl = ExtractButtonLabel(allBtns[i]);
+                string aid = allBtns[i].Current.AutomationId ?? "";
+                if (!string.IsNullOrWhiteSpace(lbl) || !string.IsNullOrWhiteSpace(aid))
+                    names.Add($"{lbl}[{aid}]");
+            }
+            trace.AppendLine("  -> Visible buttons snapshot: " + string.Join(", ", names));
+        }
+        catch { }
     }
 
     private static bool EnsureOnSchedulerPage(AutomationElement root, IntPtr hwnd, StringBuilder trace)

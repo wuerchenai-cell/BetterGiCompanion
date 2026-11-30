@@ -36,6 +36,9 @@ public sealed class CommandOrchestrator
     // 事务态标志（喂给 SessionStateReducer）
     public bool IsSwitchingAccount { get; private set; }
     public bool IsInNoAccountStandby { get; private set; }
+    public bool IsAutopilotRunning => _autopilotCts != null && !_autopilotCts.IsCancellationRequested;
+    public string AutopilotStatusText { get; private set; } = string.Empty;
+    private CancellationTokenSource? _autopilotCts;
     public string AccountKeyBeforeAway { get; private set; } = string.Empty;
     public PostCompletionPowerAction PendingPowerAction { get; set; } = PostCompletionPowerAction.None;
     public DateTime? TimerPauseDeadline { get; set; }
@@ -87,6 +90,126 @@ public sealed class CommandOrchestrator
 
     public static string NewTraceId() => Guid.NewGuid().ToString("N")[..8];
 
+    /// <summary>
+    /// 统一工厂：将任意 TargetOption（普通配置组 / 含 JS 原生配置组 / 独立 JS 脚本 / 秘境 / 地脉 / 首领 / 历练点 / 图鉴素材）
+    /// 无损转换为强类型 FarmStage，主控台与 QQ 机器人共用同一份映射契约。
+    /// </summary>
+    public static FarmStage CreateStageFromTargetOption(
+        TargetOption target,
+        int durationMinutes = 0,
+        int countOrRounds = 0,
+        string? partyName = null,
+        string? leyLineCountry = null,
+        int sundaySelectedValue = 0)
+    {
+        string cleanParty = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(partyName);
+        if (target.IsNativeScriptGroup)
+        {
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.NativeGroup,
+                GroupName = target.GroupName,
+                SourceKey = target.SourceKey,
+                RouteCount = Math.Max(1, target.EnabledPathingCount),
+                PartyName = cleanParty
+            };
+        }
+        if (target.IsJsScript)
+        {
+            string folder = target.SourceKey["js:".Length..];
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.JsScript,
+                GroupName = target.GroupName,
+                SourceKey = target.SourceKey,
+                JsFolderName = folder,
+                RouteCount = 1,
+                PartyName = cleanParty
+            };
+        }
+        if (target.IsDomainTarget)
+        {
+            string domain = target.SourceKey["domain:".Length..];
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoDomain,
+                GroupName = target.GroupName,
+                SourceKey = target.SourceKey,
+                DomainName = domain,
+                RoundCount = Math.Max(0, countOrRounds),
+                SundaySelectedValue = Math.Max(0, sundaySelectedValue),
+                AllowFragileResin = false,
+                PartyName = cleanParty,
+                RouteCount = Math.Max(1, countOrRounds == 0 ? 1 : countOrRounds)
+            };
+        }
+        if (target.IsLeyLineTarget)
+        {
+            string leyType = target.SourceKey["leyline:".Length..];
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoLeyLine,
+                GroupName = target.GroupName,
+                SourceKey = target.SourceKey,
+                LeyLineType = string.IsNullOrWhiteSpace(leyType) ? "藏金之花" : leyType,
+                LeyLineCountry = string.IsNullOrWhiteSpace(leyLineCountry) ? "蒙德" : leyLineCountry.Trim(),
+                RoundCount = Math.Max(0, countOrRounds),
+                AllowFragileResin = false,
+                PartyName = cleanParty,
+                RouteCount = Math.Max(1, countOrRounds == 0 ? 1 : countOrRounds)
+            };
+        }
+        if (target.IsBossTarget)
+        {
+            string boss = target.SourceKey["boss:".Length..];
+            int rounds = Math.Max(1, countOrRounds);
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoBoss,
+                GroupName = target.GroupName,
+                SourceKey = target.SourceKey,
+                BossName = boss,
+                RoundCount = rounds,
+                AllowFragileResin = false,
+                PartyName = cleanParty,
+                RouteCount = rounds
+            };
+        }
+        if (target.IsStygianTarget)
+        {
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoStygian,
+                GroupName = "幽境危战",
+                SourceKey = target.SourceKey,
+                PartyName = cleanParty,
+                RouteCount = 1
+            };
+        }
+        if (target.IsClaimDailyTarget)
+        {
+            return new FarmStage
+            {
+                TaskKind = FarmTaskKinds.ClaimDaily,
+                GroupName = "领取历练点奖励",
+                SourceKey = target.SourceKey,
+                RouteCount = 1
+            };
+        }
+
+        return new FarmStage
+        {
+            TaskKind = FarmTaskKinds.Pathing,
+            GroupName = target.GroupName,
+            SourceKey = target.SourceKey,
+            DurationMinutes = Math.Max(0, durationMinutes),
+            TargetItemName = countOrRounds > 0 ? target.GroupName : string.Empty,
+            TargetItemCount = Math.Max(0, countOrRounds),
+            PartyName = cleanParty,
+            RouteCount = target.EnabledPathingCount
+        };
+    }
+
     public async Task<OperationResult> TogglePauseResumeAsync()
     {
         string traceId = NewTraceId();
@@ -123,6 +246,26 @@ public sealed class CommandOrchestrator
         {
             var state = _snapshotProvider();
             string bgiRoot = state.BgiRootPath;
+
+            // 0. 双模路由：凡包含 Javascript / KeyMouse / Shell 的原生配置组或独立 JS 脚本，
+            //    直接路由至 BetterGI 原生调度器完整执行（所有 JS 与地图追踪 100% 运行，绝不丢弃任何 JS 脚本！）
+            if (plan.Stages.Count == 1 && !isInterrupt && !isEnqueue &&
+                (string.Equals(plan.Stages[0].TaskKind, FarmTaskKinds.NativeGroup, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(plan.Stages[0].TaskKind, FarmTaskKinds.JsScript, StringComparison.OrdinalIgnoreCase)))
+            {
+                return await DispatchNativeScriptOrGroupLockedAsync(state, plan.Stages[0], traceId).ConfigureAwait(false);
+            }
+
+            if (plan.Stages.Any(s =>
+                string.Equals(s.TaskKind, FarmTaskKinds.NativeGroup, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(s.TaskKind, FarmTaskKinds.JsScript, StringComparison.OrdinalIgnoreCase)))
+            {
+                return OperationResult.Fail(
+                    "含 JS 脚本的原生配置组/独立 JS 脚本由 BetterGI 原生调度器直启，请单独选中后点「立即执行」，暂不支持与普通路径任务混入同一排班队列。",
+                    "NATIVE_JS_SINGLE_ONLY",
+                    traceId);
+            }
+
             var accPref = _settings.Current.TryGetAccountPreference(state.CurrentAccount.AccountKey);
             // 分账号草神路线偏好：若本号显式设置则严格遵从；未设置时仅在当前队伍已识别到纳西妲才启用，否则默认安全无草神路线（防止朋友号卡死！）
             bool preferNahida = accPref?.HasNahida ?? NahidaBagSyncAdvisor.HasNahidaInParty(state.DetectedPartyMembers);
@@ -235,12 +378,67 @@ public sealed class CommandOrchestrator
             {
                 return actRes with { Message = AppendDispatchAdvisories(actRes.Message, bgiRoot, plan, state.DetectedPartyMembers, preferNahida, autoParties) };
             }
+            if (depRes.Data && string.Equals(actRes.ErrorCode, "GroupNotFound", StringComparison.OrdinalIgnoreCase))
+            {
+                return OperationResult.Fail(
+                    $"首次自动创建了调度配置组「{_bridge.ScriptGroupName}」，当前运行的 BetterGI 尚未加载新建配置组。请重启一次 BetterGI 后重新点击执行。",
+                    "NEED_RESTART_BGI",
+                    traceId);
+            }
             return actRes;
         }
         finally
         {
             _txLock.Release();
         }
+    }
+
+    /// <summary>
+    /// 双模路由专用通道：原生直启含 JS/键鼠的 BetterGI 配置组，或为独立 JS 脚本自动建立桥接配置组后原生触发运行。
+    /// </summary>
+    private async Task<OperationResult> DispatchNativeScriptOrGroupLockedAsync(SessionSnapshot state, FarmStage stage, string traceId)
+    {
+        string bgiRoot = state.BgiRootPath;
+        bool isJs = string.Equals(stage.TaskKind, FarmTaskKinds.JsScript, StringComparison.OrdinalIgnoreCase);
+        string targetGroupName = stage.GroupName;
+        bool newlyCreated = false;
+
+        if (isJs)
+        {
+            string folder = string.IsNullOrWhiteSpace(stage.JsFolderName)
+                ? (stage.SourceKey.StartsWith("js:", StringComparison.OrdinalIgnoreCase) ? stage.SourceKey["js:".Length..] : stage.GroupName)
+                : stage.JsFolderName.Trim();
+            string safeGroup = $"JS_{folder}";
+            foreach (char c in System.IO.Path.GetInvalidFileNameChars()) safeGroup = safeGroup.Replace(c, '_');
+
+            string sgPath = System.IO.Path.Combine(bgiRoot, "User", "ScriptGroup", $"{safeGroup}.json");
+            newlyCreated = !System.IO.File.Exists(sgPath);
+            var createRes = _bridge.CreatePresetScriptGroup(bgiRoot, safeGroup, new[] { folder });
+            if (!createRes.Ok) return createRes with { TraceId = traceId };
+            targetGroupName = safeGroup;
+        }
+
+        _logger.Info("Orchestrator", $"双模原生直启 {(isJs ? "JS脚本" : "原生含JS配置组")} [{targetGroupName}]", traceId);
+        await WaitStopOldTaskGracefullyAsync(state, traceId).ConfigureAwait(false);
+
+        var act = await _driver.TriggerGroupOrOneDragonAsync(bgiRoot, isOneDragon: false, targetGroupName, state.IsChildSession).ConfigureAwait(false);
+        if (!act.Ok)
+        {
+            if (newlyCreated || string.Equals(act.ErrorCode, "GroupNotFound", StringComparison.OrdinalIgnoreCase))
+            {
+                return OperationResult.Fail(
+                    $"配置组「{targetGroupName}」在当前运行中的 BetterGI 调度器里尚未加载（常见于刚新建配置组）。请重启一次 BetterGI 后再点击执行即可原生运行全部 JS 脚本。",
+                    "NEED_RESTART_BGI",
+                    traceId);
+            }
+            return OperationResult.Fail($"原生启动「{stage.GroupName}」失败：{act.Message}", act.ErrorCode, traceId);
+        }
+
+        _ = _driver.EnsureGenshinFocusedAsync(bgiRoot, state.IsChildSession);
+        string kindLabel = isJs ? "JS 脚本" : "原生配置组(含 JS)";
+        return OperationResult.Success(
+            $"已通过 BetterGI 原生调度器直启{kindLabel}【{stage.GroupName}】（{act.Data}），将完整执行组内全部 JS 脚本与地图追踪。",
+            traceId);
     }
 
     private string AppendDispatchAdvisories(
@@ -570,6 +768,12 @@ public sealed class CommandOrchestrator
 
             if (planToRun != null)
             {
+                // 切号后立即为目标账号应用该号专属的草神偏好与 6 场景自动队伍！
+                var targetPref = _settings.Current.TryGetAccountPreference(target.AccountKey);
+                planToRun.PreferNahidaRoutes = targetPref?.HasNahida ?? false;
+                planToRun.EnableBagSync = _settings.Current.EnableNahidaBagSync && planToRun.PreferNahidaRoutes;
+                StagePartyResolver.ApplyDefaultParties(planToRun, targetPref);
+
                 var dep = _bridge.SaveAndDeployPlan(bgiRoot, planToRun);
                 if (!dep.Ok) return OperationResult.Fail(dep.Message, dep.ErrorCode, traceId);
                 var act = await ActivateSchedulerAndConfirmAsync(bgiRoot, snap.IsChildSession, $"【{targetLabel}】", traceId).ConfigureAwait(false);
@@ -599,6 +803,242 @@ public sealed class CommandOrchestrator
     }
 
     public void RaiseProactiveNotification(string message) => ProactiveNotificationRequested?.Invoke(message);
+
+    public OperationResult CancelMultiAccountAutopilot()
+    {
+        var cts = _autopilotCts;
+        if (cts == null || cts.IsCancellationRequested)
+            return OperationResult.Fail("当前没有正在运行的多号全自动巡航任务。");
+        try { cts.Cancel(); } catch { }
+        AutopilotStatusText = "正在中止多号巡航...";
+        return OperationResult.Success("已发送中止信号，多号全自动巡航将停止继续切换下一个账号。");
+    }
+
+    /// <summary>
+    /// 多账号全自动巡航引擎（Multi-Account Autopilot）：
+    /// 自动遍历免密保险箱内全部账号 → 逐号安全切号 → 按设定执行（一条龙 / 秘境清体力 / 地脉清体力）→
+    /// 单号超时/失败安全熔断不拖累后续账号 → 汇总多号联合战报并执行电源收尾动作！
+    /// </summary>
+    public OperationResult StartMultiAccountAutopilot(
+        string mode = "一条龙",
+        PostCompletionPowerAction powerAfter = PostCompletionPowerAction.None,
+        string? domainOrLeyLineTarget = null,
+        int perAccountTimeoutMinutes = 45)
+    {
+        string traceId = NewTraceId();
+        if (IsAutopilotRunning)
+            return OperationResult.Fail($"已有正在进行的多号巡航（{AutopilotStatusText}），请先发「取消巡航」后再重新发起。", "AUTOPILOT_BUSY", traceId);
+
+        var profiles = _vault.GetProfiles().ToList();
+        if (profiles.Count == 0)
+            return OperationResult.Fail("账号保险箱暂无免密账号。请至少在电脑登录一次原神进大世界自动归档。", "VAULT_EMPTY", traceId);
+
+        var cts = new CancellationTokenSource();
+        _autopilotCts = cts;
+        string cleanMode = string.IsNullOrWhiteSpace(mode) ? "一条龙" : mode.Trim();
+        int timeoutMin = Math.Clamp(perAccountTimeoutMinutes, 5, 180);
+        string accountListStr = string.Join(" → ", profiles.Select(p => string.IsNullOrWhiteSpace(p.Alias) ? p.MaskedUid : p.Alias));
+        AutopilotStatusText = $"巡航中 ({cleanMode})：共 {profiles.Count} 个账号";
+
+        _logger.Info("Autopilot", $"启动多号全自动巡航 [{cleanMode}]，账号序列={accountListStr}，收尾动作={powerAfter}", traceId);
+
+        _ = Task.Run(async () =>
+        {
+            var reportLines = new List<string>();
+            int okCount = 0;
+            int failCount = 0;
+            var ct = cts.Token;
+
+            try
+            {
+                for (int i = 0; i < profiles.Count; i++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var profile = profiles[i];
+                    string label = string.IsNullOrWhiteSpace(profile.Alias) ? profile.MaskedUid : $"{profile.Alias}({profile.MaskedUid})";
+                    AutopilotStatusText = $"巡航 ({i + 1}/{profiles.Count})：{label} · {cleanMode}";
+                    RaiseProactiveNotification($"[多号巡航 {i + 1}/{profiles.Count}] 开始处理账号【{label}】· 模式：{cleanMode}");
+
+                    try
+                    {
+                        FarmPlan? planForAccount = BuildAutopilotPlanForAccount(cleanMode, domainOrLeyLineTarget);
+                        var swRes = await SwitchAccountFromVaultAsync(profile.AccountKey, planForAccount).ConfigureAwait(false);
+                        if (!swRes.Ok)
+                        {
+                            failCount++;
+                            reportLines.Add($"• {label}：切号失败（{swRes.Message}），已跳过");
+                            continue;
+                        }
+
+                        if (planForAccount == null)
+                        {
+                            // 一条龙模式：等待免密进入大世界就绪后触发 BetterGI 一条龙
+                            bool entered = await WaitUntilConditionAsync(
+                                () =>
+                                {
+                                    var s = _snapshotProvider();
+                                    return s.Phase is SessionRunPhase.StandbyReady or SessionRunPhase.Idle && s.IsGenshinProcessRunning;
+                                },
+                                TimeSpan.FromSeconds(105),
+                                ct).ConfigureAwait(false);
+
+                            if (!entered)
+                            {
+                                failCount++;
+                                reportLines.Add($"• {label}：切号进入大世界超时（可能需要重新验证登录），已安全跳过");
+                                continue;
+                            }
+
+                            var odRes = await LaunchOneDragonAsync("默认配置").ConfigureAwait(false);
+                            if (!odRes.Ok)
+                            {
+                                failCount++;
+                                reportLines.Add($"• {label}：触发一条龙失败（{odRes.Message}），已跳过");
+                                continue;
+                            }
+                        }
+
+                        // 等待当前账号任务真实收尾（先等 8 秒让状态进入运行态，再监控直到回到 Idle/StandbyReady 或单号超时熔断）
+                        await Task.Delay(TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+                        bool finished = await WaitUntilConditionAsync(
+                            () =>
+                            {
+                                var s = _snapshotProvider();
+                                return s.Phase is SessionRunPhase.StandbyReady or SessionRunPhase.Idle or SessionRunPhase.Offline;
+                            },
+                            TimeSpan.FromMinutes(timeoutMin),
+                            ct).ConfigureAwait(false);
+
+                        var finalSnap = _snapshotProvider();
+                        if (finished)
+                        {
+                            okCount++;
+                            reportLines.Add($"• {label}：已完成 · 本次收获 {finalSnap.SessionTotalLootCount} 件");
+                        }
+                        else
+                        {
+                            failCount++;
+                            await StopCurrentTaskAsync().ConfigureAwait(false);
+                            reportLines.Add($"• {label}：超过单号上限 {timeoutMin} 分钟已触发熔断中止，继续下一账号");
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        failCount++;
+                        reportLines.Add($"• {label}：执行异常（{ex.Message}），已跳过");
+                    }
+                }
+
+                string powerNote = powerAfter != PostCompletionPowerAction.None
+                    ? $"\n已按预定策略启动 30 秒后执行：{powerAfter}（发送「取消关机」可撤销）。"
+                    : string.Empty;
+                if (powerAfter != PostCompletionPowerAction.None)
+                {
+                    PendingPowerAction = powerAfter;
+                }
+
+                string summary =
+                    $"多号全自动巡航已结束（模式：{cleanMode} | 成功 {okCount} / 跳过 {failCount}）\n" +
+                    string.Join("\n", reportLines) +
+                    powerNote;
+                _logger.Info("Autopilot", summary, traceId);
+                RaiseProactiveNotification(summary);
+            }
+            catch (OperationCanceledException)
+            {
+                string cancelSummary = $"多号全自动巡航已手动中止（已处理 {okCount + failCount}/{profiles.Count} 个账号）\n" + string.Join("\n", reportLines);
+                _logger.Info("Autopilot", cancelSummary, traceId);
+                RaiseProactiveNotification(cancelSummary);
+            }
+            finally
+            {
+                AutopilotStatusText = string.Empty;
+                if (ReferenceEquals(_autopilotCts, cts)) _autopilotCts = null;
+                cts.Dispose();
+            }
+        });
+
+        string powerDesc = powerAfter != PostCompletionPowerAction.None ? $"，全部完成后将执行 {powerAfter}" : string.Empty;
+        return OperationResult.Success(
+            $"已启动多号全自动巡航（模式：{cleanMode}，共 {profiles.Count} 个账号：{accountListStr}）{powerDesc}。\n" +
+            $"单号超时上限 {timeoutMin} 分钟，某号异常将自动熔断跳过并最终推送联合战报；发送「取消巡航」可随时终止。",
+            traceId);
+    }
+
+    private static FarmPlan? BuildAutopilotPlanForAccount(string mode, string? target)
+    {
+        if (mode.Contains("一条龙", StringComparison.OrdinalIgnoreCase) || mode.Contains("日常", StringComparison.OrdinalIgnoreCase))
+            return null; // null 代表切号进大世界后拉起原生一条龙
+
+        if (mode.Contains("地脉", StringComparison.OrdinalIgnoreCase) || mode.Contains("摩拉", StringComparison.OrdinalIgnoreCase) || mode.Contains("经验", StringComparison.OrdinalIgnoreCase))
+        {
+            string leyType = (mode.Contains("经验", StringComparison.OrdinalIgnoreCase) || (target?.Contains("经验", StringComparison.OrdinalIgnoreCase) == true))
+                ? "启示之花"
+                : "藏金之花";
+            return new FarmPlan
+            {
+                StandbyOnComplete = true,
+                ResumeFromBreakpoint = false,
+                Stages = new List<FarmStage>
+                {
+                    new FarmStage
+                    {
+                        TaskKind = FarmTaskKinds.AutoLeyLine,
+                        GroupName = $"地脉·{leyType}",
+                        SourceKey = $"leyline:{leyType}",
+                        LeyLineType = leyType,
+                        LeyLineCountry = "蒙德",
+                        RoundCount = 0, // 0 = 清空原粹/浓缩树脂，严格不耗脆弱树脂
+                        AllowFragileResin = false
+                    },
+                    new FarmStage { TaskKind = FarmTaskKinds.ClaimDaily, GroupName = "领取历练点奖励", SourceKey = "claim:daily" }
+                }
+            };
+        }
+
+        // 清体力秘境 + 顺手领取历练点奖励
+        string domain = string.IsNullOrWhiteSpace(target) ? string.Empty : target.Trim();
+        var stages = new List<FarmStage>();
+        if (!string.IsNullOrWhiteSpace(domain))
+        {
+            stages.Add(new FarmStage
+            {
+                TaskKind = FarmTaskKinds.AutoDomain,
+                GroupName = domain,
+                SourceKey = $"domain:{domain}",
+                DomainName = domain,
+                RoundCount = 0,
+                AllowFragileResin = false
+            });
+        }
+        else
+        {
+            stages.Add(new FarmStage
+            {
+                TaskKind = FarmTaskKinds.Solo,
+                SoloTaskName = "AutoDomain",
+                GroupName = "自动秘境(清体力)"
+            });
+        }
+        stages.Add(new FarmStage { TaskKind = FarmTaskKinds.ClaimDaily, GroupName = "领取历练点奖励", SourceKey = "claim:daily" });
+        return new FarmPlan { StandbyOnComplete = true, ResumeFromBreakpoint = false, Stages = stages };
+    }
+
+    private static async Task<bool> WaitUntilConditionAsync(Func<bool> predicate, TimeSpan timeout, CancellationToken ct)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < timeout)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (predicate()) return true;
+            await Task.Delay(2500, ct).ConfigureAwait(false);
+        }
+        return predicate();
+    }
 
     private async Task WaitStopOldTaskGracefullyAsync(SessionSnapshot currentState, string traceId)
     {
@@ -690,7 +1130,16 @@ public sealed class CommandOrchestrator
             ["targetItemCount"] = Math.Max(0, s.TargetItemCount),
             ["bagSyncItemName"] = bagSyncItem,
             ["bagSyncInterval"] = 5,
-            ["partyName"] = s.PartyName ?? string.Empty,
+            ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(s.PartyName),
+            ["domainName"] = s.DomainName ?? string.Empty,
+            ["roundCount"] = Math.Max(0, s.RoundCount),
+            ["sundaySelectedValue"] = s.SundaySelectedValue > 0 ? s.SundaySelectedValue.ToString() : string.Empty,
+            ["autoArtifactSalvage"] = s.AutoArtifactSalvage,
+            ["allowFragileResin"] = s.AllowFragileResin,
+            ["leyLineType"] = s.LeyLineType ?? string.Empty,
+            ["leyLineCountry"] = string.IsNullOrWhiteSpace(s.LeyLineCountry) ? "蒙德" : s.LeyLineCountry,
+            ["friendshipPartyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(s.FriendshipPartyName),
+            ["bossName"] = s.BossName ?? string.Empty,
             ["routes"] = routes
         };
     }

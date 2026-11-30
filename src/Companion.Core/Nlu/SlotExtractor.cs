@@ -17,7 +17,7 @@ public static partial class SlotExtractor
     [GeneratedRegex(@"(\d+)\s*(?:分钟|分|min|mins|m)(?![a-zA-Z])", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex InlineMinutesRegex();
 
-    [GeneratedRegex(@"(\d+)\s*(?:个|件|朵|颗|块|只|株|份)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(\d+)\s*(?:个|件|朵|颗|块|只|株|份|次|把|轮|遍)", RegexOptions.Compiled)]
     private static partial Regex InlineCountRegex();
 
     [GeneratedRegex(@"(今早|明早|明天|今晚|晚上|夜里|下午|上午|凌晨)?\s*(\d{1,2})\s*(?:点|:|：)\s*(半|\d{1,2})?\s*分?\s*(?:左右)?(?:帮我)?(?:停|暂停|停止|下线)", RegexOptions.Compiled)]
@@ -219,14 +219,31 @@ public static partial class SlotExtractor
         // 10. 账号指向与防顶号守卫（彻底结构化修复 Bug-15 / Bug-25 / Bug-26！）
         ExtractAccountDirectives(norm, knownAccountAliases, slots);
 
-        // 11. 独立任务与一条龙识别
-        foreach (var (kws, soloName, disp) in SoloTaskMappings)
+        // 11. 独立任务、地脉国家与一条龙识别（若语句中已明确点名了具体秘境/首领/地脉名，绝不粗暴吞掉降级为无参 SoloTask！）
+        foreach (var ctry in new[] { "蒙德", "璃月", "稻妻", "须弥", "枫丹", "纳塔" })
         {
-            if (kws.Any(k => norm.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            if (norm.Contains(ctry, StringComparison.Ordinal))
             {
-                slots.SoloTaskName = soloName;
-                slots.SoloDisplayName = disp;
+                slots.LeyLineCountry = ctry;
                 break;
+            }
+        }
+
+        bool hasSpecificKnowledgeTarget =
+            Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveDomain(norm).Entry != null ||
+            Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveBoss(norm) != null ||
+            Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveLeyLine(norm) != null;
+
+        if (!hasSpecificKnowledgeTarget)
+        {
+            foreach (var (kws, soloName, disp) in SoloTaskMappings)
+            {
+                if (kws.Any(k => norm.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                {
+                    slots.SoloTaskName = soloName;
+                    slots.SoloDisplayName = disp;
+                    break;
+                }
             }
         }
         if (norm.Contains("一条龙") && !slots.IsConceptQuestion)

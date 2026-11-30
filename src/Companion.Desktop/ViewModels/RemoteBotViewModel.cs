@@ -18,6 +18,7 @@ public sealed partial class RemoteBotViewModel : ObservableObject
     private readonly IRemoteBotGateway _bot;
     private readonly NaturalLanguageCommander _commander;
     private readonly ISettingsStore _settings;
+    private readonly IAiIntentClient? _aiClient;
 
     [ObservableProperty] private bool _isBotEnabled;
     [ObservableProperty] private bool _isConnected;
@@ -41,14 +42,18 @@ public sealed partial class RemoteBotViewModel : ObservableObject
     [ObservableProperty] private string _feedbackMessage = string.Empty;
     [ObservableProperty] private bool _hasFeedback;
 
-    public IReadOnlyList<string> ProviderPresets { get; } = new[] { "DeepSeek", "硅基流动", "通义千问", "智谱 GLM", "本地 Ollama" };
+    public IReadOnlyList<string> ProviderPresets { get; } = new[]
+    {
+        "DeepSeek", "硅基流动", "通义千问", "智谱 GLM", "Gemini (OpenAI兼容)", "本地 Ollama"
+    };
     public ObservableCollection<string> RecentBotLogs { get; } = new();
 
-    public RemoteBotViewModel(IRemoteBotGateway bot, NaturalLanguageCommander commander, ISettingsStore settings)
+    public RemoteBotViewModel(IRemoteBotGateway bot, NaturalLanguageCommander commander, ISettingsStore settings, IAiIntentClient? aiClient = null)
     {
         _bot = bot;
         _commander = commander;
         _settings = settings;
+        _aiClient = aiClient;
 
         LoadFromSettings();
         RefreshBotStatus();
@@ -105,11 +110,36 @@ public sealed partial class RemoteBotViewModel : ObservableObject
                 AiApiBaseUrl = "https://open.bigmodel.cn/api/paas/v4";
                 AiModelName = "glm-4-flash";
                 break;
+            case "Gemini (OpenAI兼容)":
+                AiApiBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai";
+                AiModelName = "gemini-2.5-flash";
+                break;
             case "本地 Ollama":
                 AiApiBaseUrl = "http://127.0.0.1:11434/v1";
                 AiModelName = "qwen2.5:7b";
                 break;
         }
+    }
+
+    [RelayCommand]
+    private async Task TestAiConnectionAsync()
+    {
+        if (_aiClient == null)
+        {
+            Notify("当前未注入 AI 客户端服务。");
+            return;
+        }
+        Notify("正在测试外部大模型接口连通性...");
+        var probe = new CompanionSettings
+        {
+            AiBrainEnabled = true,
+            AiProviderPreset = AiProviderPreset,
+            AiApiBaseUrl = (AiApiBaseUrl ?? string.Empty).Trim(),
+            AiModelName = (AiModelName ?? string.Empty).Trim(),
+            AiApiKey = (AiApiKey ?? string.Empty).Trim()
+        };
+        var (ok, msg) = await _aiClient.TestConnectionAsync(probe);
+        Notify(ok ? $"[测试通过] {msg}" : $"[测试失败] {msg}");
     }
 
     private void Notify(string msg)

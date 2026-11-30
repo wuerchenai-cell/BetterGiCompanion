@@ -12,72 +12,63 @@
         <StackPanel>
             <!-- 页头 -->
             <DockPanel Margin="0,0,0,14">
-                <StackPanel>
-                    <TextBlock Text="你好，今天想刷点什么？" Style="{StaticResource StudioPageTitleText}" />
-                    <TextBlock Text="不用折腾复杂配置，点下面卡片就能直接开始挂机，随时查看收获" Style="{StaticResource StudioPageSubtitleText}" />
-                </StackPanel>
                 <Border DockPanel.Dock="Right" Style="{StaticResource StudioBadgeBorder}"
-                        Background="#172030" BorderBrush="#2D3C55" HorizontalAlignment="Right">
+                        Background="#1A1E26" BorderBrush="#2C313C" VerticalAlignment="Center" Margin="12,0,0,0">
                     <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="Desktop20" FontSize="13" Foreground="#38BDF8" Margin="0,0,5,0" />
+                        <ui:SymbolIcon Symbol="Desktop20" FontSize="12.5" Foreground="#9AA3B2" Margin="0,0,5,0" />
                         <TextBlock Text="{Binding SessionModeBadge}" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" />
                     </StackPanel>
                 </Border>
+                <StackPanel>
+                    <TextBlock Text="运行概览" Style="{StaticResource StudioPageTitleText}" />
+                    <TextBlock Text="查看当前任务状态、快捷调度与材料统计" Style="{StaticResource StudioPageSubtitleText}" />
+                </StackPanel>
             </DockPanel>
 
-            <!-- 新手首次自动配置横幅（缺失热键/脚本/目录时自动亮起，点一下搞定！） -->
+            <!-- 环境初始化提醒（仅缺失配置/路线时展示） -->
             <Border Visibility="{Binding NeedsQuickSetup, Converter={StaticResource BoolToVis}}"
-                    Background="#26EBC56E" BorderBrush="#77EBC56E" BorderThickness="1"
-                    CornerRadius="10" Padding="14,11" Margin="0,0,0,12">
+                    Background="#23201A" BorderBrush="#5C4A22" BorderThickness="1"
+                    CornerRadius="7" Padding="14,10" Margin="0,0,0,12">
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                         <ui:Button Visibility="{Binding NeedsPathingSync, Converter={StaticResource BoolToVis}}"
-                                   Appearance="Secondary" Padding="12,6" Margin="0,0,8,0"
+                                   Appearance="Secondary" Padding="11,5" Margin="0,0,8,0"
                                    Command="{Binding SyncOfficialScriptsCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13" Foreground="#38BDF8" Margin="0,0,5,0" />
-                                <TextBlock Text="{Binding SyncScriptsBtnText}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <TextBlock Text="{Binding SyncScriptsBtnText}" FontSize="12" />
                         </ui:Button>
-                        <ui:Button Appearance="Primary" Padding="14,6" VerticalAlignment="Center"
+                        <ui:Button Appearance="Primary" Padding="13,5" VerticalAlignment="Center"
                                    Command="{Binding OneClickAutoSetupCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Wrench20" FontSize="13" Margin="0,0,5,0" />
-                                <TextBlock Text="一键帮我配好" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <TextBlock Text="一键初始化" FontSize="12" FontWeight="SemiBold" />
                         </ui:Button>
                     </StackPanel>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="检测到还有几项初始设置未完成" Foreground="#FEF08A" FontSize="13" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding QuickSetupHint}" Foreground="#FDE68A" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
+                        <TextBlock Text="检测到运行环境尚未完成初始化" Foreground="#FBBF24" FontSize="12.5" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding QuickSetupHint}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
                     </StackPanel>
                 </DockPanel>
             </Border>
 
-            <!-- 操作结果反馈条 -->
+            <!-- 操作状态反馈条 -->
             <Border Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"
-                    CornerRadius="9" Padding="13,9" Margin="0,0,0,12">
-                <TextBlock Text="{Binding FeedbackBanner}" Foreground="#E0F2FE" FontSize="12" TextWrapping="Wrap" />
+                    Background="#1B2434" BorderBrush="#2E4266" BorderThickness="1"
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,12">
+                <TextBlock Text="{Binding FeedbackBanner}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
 
-            <!-- 3 张萌新直觉场景大卡片（点一下立刻干活！） -->
+            <!-- 3 项核心业务入口 -->
             <UniformGrid Columns="3" Margin="0,0,0,14">
                 <Border Style="{StaticResource StudioKpiCardBorder}" Margin="0,0,10,0">
                     <DockPanel>
                         <ui:Button DockPanel.Dock="Bottom" Appearance="Primary" HorizontalAlignment="Stretch" Padding="0,7" Margin="0,12,0,0"
                                    Command="{Binding LaunchOneDragonCommand}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Flash20" FontSize="13.5" Margin="0,0,5,0" />
-                                <TextBlock Text="立即开始一条龙" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <TextBlock Text="启动一条龙" FontSize="12" FontWeight="SemiBold" />
                         </ui:Button>
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
-                                <ui:SymbolIcon Symbol="Flash20" FontSize="16" Foreground="#EBC56E" Margin="0,0,6,0" />
-                                <TextBlock Text="一键清日常（一条龙）" Foreground="#F8FAFC" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ui:SymbolIcon Symbol="Flash20" FontSize="15" Foreground="#60A5FA" Margin="0,0,6,0" />
+                                <TextBlock Text="日常一条龙" Foreground="#ECEFF4" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Text="自动清体力、领每日委托、收探索派遣，每天上线点这一次就行。" Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap" />
+                            <TextBlock Text="执行 BetterGI 默认一条龙配置（委托、派遣、树脂与每日清日常）。" Foreground="#9AA3B2" FontSize="11.5" TextWrapping="Wrap" />
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -86,17 +77,14 @@
                     <DockPanel>
                         <ui:Button DockPanel.Dock="Bottom" Appearance="Secondary" HorizontalAlignment="Stretch" Padding="0,7" Margin="0,12,0,0"
                                    Command="{Binding GoToPickMaterialCommand}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="Sparkle20" FontSize="13.5" Foreground="#38BDF8" Margin="0,0,5,0" />
-                                <TextBlock Text="去挑材料 / 魔矿" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <TextBlock Text="进入任务排班" FontSize="12" />
                         </ui:Button>
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
-                                <ui:SymbolIcon Symbol="Sparkle20" FontSize="16" Foreground="#38BDF8" Margin="0,0,6,0" />
-                                <TextBlock Text="想刷指定材料或魔矿" Foreground="#F8FAFC" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ui:SymbolIcon Symbol="TaskListLtr20" FontSize="15" Foreground="#9AA3B2" Margin="0,0,6,0" />
+                                <TextBlock Text="指定材料排班" Foreground="#ECEFF4" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Text="不用自己建配置组！直接搜材料名、特产、怪物或水晶矿点一下就开刷。" Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap" />
+                            <TextBlock Text="按特产、矿石、怪物或配置组免建组直接调度，支持多阶段顺序队列。" Foreground="#9AA3B2" FontSize="11.5" TextWrapping="Wrap" />
                         </StackPanel>
                     </DockPanel>
                 </Border>
@@ -105,86 +93,75 @@
                     <DockPanel>
                         <ui:Button DockPanel.Dock="Bottom" Appearance="Secondary" HorizontalAlignment="Stretch" Padding="0,7" Margin="0,12,0,0"
                                    Command="{Binding GoToAccountsCommand}">
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                <ui:SymbolIcon Symbol="ArrowSwap20" FontSize="13.5" Foreground="#34D399" Margin="0,0,5,0" />
-                                <TextBlock Text="去管理 / 切换账号" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <TextBlock Text="管理账号" FontSize="12" />
                         </ui:Button>
                         <StackPanel>
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
-                                <ui:SymbolIcon Symbol="People20" FontSize="16" Foreground="#34D399" Margin="0,0,6,0" />
-                                <TextBlock Text="切换账号 / 自己上线玩" Foreground="#F8FAFC" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <ui:SymbolIcon Symbol="People20" FontSize="15" Foreground="#9AA3B2" Margin="0,0,6,0" />
+                                <TextBlock Text="多账号与冷却" Foreground="#ECEFF4" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </StackPanel>
-                            <TextBlock Text="{Binding AccountHeadline, StringFormat=当前号：{0}。支持多号免密互切，想自己玩也能一键让位。}" Foreground="#94A3B8" FontSize="11.5" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding AccountHeadline, StringFormat=当前账号：{0}。支持免密切换、独立冷却与退回待命。}" Foreground="#9AA3B2" FontSize="11.5" TextWrapping="Wrap" />
                         </StackPanel>
                     </DockPanel>
                 </Border>
             </UniformGrid>
 
-            <!-- 当前挂机状态与控制卡 -->
+            <!-- 当前任务状态与实时控制 -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,8">
                         <StackPanel>
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="{Binding GroupName}" Foreground="#F8FAFC" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 <Border Background="{Binding PhaseSoftBrush}" BorderBrush="{Binding PhaseAccentBrush}" BorderThickness="1"
-                                        CornerRadius="6" Padding="7,1.5" Margin="8,0,0,0" VerticalAlignment="Center">
+                                        CornerRadius="5" Padding="7,1.5" Margin="8,0,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="{Binding PhaseDisplayName}" Foreground="{Binding PhaseAccentBrush}" FontSize="11" FontWeight="SemiBold" />
                                 </Border>
                             </StackPanel>
-                            <TextBlock Text="{Binding CurrentTaskName}" Foreground="#94A3B8" FontSize="12" Margin="0,3,0,0" />
+                            <TextBlock Text="{Binding CurrentTaskName}" Foreground="#9AA3B2" FontSize="12" Margin="0,3,0,0" />
                         </StackPanel>
                         <StackPanel DockPanel.Dock="Right" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding ProgressText}" Foreground="#EBC56E" FontSize="14" FontWeight="Bold" HorizontalAlignment="Right" />
-                            <TextBlock Text="{Binding EtaText}" Foreground="#94A3B8" FontSize="11" HorizontalAlignment="Right" />
+                            <TextBlock Text="{Binding ProgressText}" Foreground="#ECEFF4" FontSize="13.5" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                            <TextBlock Text="{Binding EtaText}" Foreground="#9AA3B2" FontSize="11" HorizontalAlignment="Right" />
                         </StackPanel>
                     </DockPanel>
 
-                    <Border Background="#222D40" CornerRadius="4" Height="7" Margin="0,2,0,10" ClipToBounds="True">
-                        <ProgressBar Height="7" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}"
+                    <Border Background="#262B36" CornerRadius="3" Height="6" Margin="0,2,0,10" ClipToBounds="True">
+                        <ProgressBar Height="6" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}"
                                      Foreground="{Binding PhaseAccentBrush}" Background="Transparent" BorderThickness="0" />
                     </Border>
 
                     <TextBlock Visibility="{Binding HasQueueSummary, Converter={StaticResource BoolToVis}}"
-                               Text="{Binding QueueSummaryText}" Foreground="#7DD3FC" FontSize="11.5" Margin="0,0,0,10" />
+                               Text="{Binding QueueSummaryText}" Foreground="#93C5FD" FontSize="11.5" Margin="0,0,0,10" />
 
                     <DockPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding RateSubtitle}" Foreground="#94A3B8" FontSize="11.5" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding RateSubtitle}" Foreground="#9AA3B2" FontSize="11.5" VerticalAlignment="Center" />
 
                         <WrapPanel>
                             <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="13,6" Command="{Binding TogglePauseCommand}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Pause20" FontSize="13.5" Margin="0,0,5,0" />
+                                    <ui:SymbolIcon Symbol="Pause20" FontSize="13" Margin="0,0,5,0" />
                                     <TextBlock Text="{Binding PauseBtnLabel}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
-                            <ui:Button Appearance="Danger" Margin="0,0,8,0" Padding="13,6" Command="{Binding StopTaskCommand}" ToolTip="安全停下当前所有任务，不会卡死">
+                            <ui:Button Appearance="Danger" Margin="0,0,8,0" Padding="13,6" Command="{Binding StopTaskCommand}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Stop20" FontSize="13.5" Margin="0,0,5,0" />
-                                    <TextBlock Text="安全停止" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <ui:SymbolIcon Symbol="Stop20" FontSize="13" Margin="0,0,5,0" />
+                                    <TextBlock Text="停止任务" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
-                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding ToggleArmPauseCommand}" ToolTip="把眼前这一条路线跑完就自动暂停">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="ClockAlarm20" FontSize="13.5" Margin="0,0,5,0" />
-                                    <TextBlock Text="跑完这条停" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding ToggleArmPauseCommand}" ToolTip="当前路线完成后自动暂停">
+                                <TextBlock Text="本条完成后暂停" FontSize="12" />
                             </ui:Button>
-                            <ui:Button Appearance="Secondary" Padding="11,6" Command="{Binding SkipStageCommand}" ToolTip="不想刷当前这个了，直接跳去清单里的下一个">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Next20" FontSize="13.5" Margin="0,0,5,0" />
-                                    <TextBlock Text="跳到下一个" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
+                            <ui:Button Appearance="Secondary" Padding="11,6" Command="{Binding SkipStageCommand}" ToolTip="跳过当前阶段并进入下一排班项">
+                                <TextBlock Text="跳过当前阶段" FontSize="12" />
                             </ui:Button>
                         </WrapPanel>
                     </DockPanel>
                 </StackPanel>
             </Border>
 
-            <!-- 两张清晰高清材料收获卡（彻底移除吓人的程序员审计日志流！） -->
+            <!-- 收获明细双栏 -->
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -195,13 +172,12 @@
                 <Border Grid.Column="0" Style="{StaticResource StudioCardBorder}">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,10">
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding SessionLootHeadline}" Foreground="#34D399" FontSize="13" FontWeight="Bold" VerticalAlignment="Center" />
-                            <TextBlock Text="本次挂机捡到的材料" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding SessionLootHeadline}" Foreground="#22C55E" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="本次会话收获" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
                         </DockPanel>
 
                         <TextBlock Visibility="{Binding IsSessionLootEmpty, Converter={StaticResource BoolToVis}}"
-                                   Text="还没有捡到东西，开始挂机后这里会自动显示带图标的材料清单" Foreground="#64748B" FontSize="11.5"
-                                   TextWrapping="Wrap" Margin="0,12,0,12" />
+                                   Text="暂无拾取记录" Foreground="#6B7280" FontSize="11.5" Margin="0,12,0,12" />
 
                         <ItemsControl ItemsSource="{Binding SessionLootItems}">
                             <ItemsControl.ItemsPanel>
@@ -211,15 +187,15 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="#1F293B" BorderBrush="#31415C" BorderThickness="1"
-                                            CornerRadius="8" Padding="8,5" Margin="0,0,6,6">
+                                    <Border Background="#191D24" BorderBrush="#2A303C" BorderThickness="1"
+                                            CornerRadius="6" Padding="8,4" Margin="0,0,6,6">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Image Width="18" Height="18" Margin="0,0,5,0"
+                                            <Image Width="16" Height="16" Margin="0,0,5,0"
                                                    Source="{Binding IconFilePath, Converter={StaticResource IconConverter}}"
                                                    Visibility="{Binding HasIcon, Converter={StaticResource BoolToVis}}"
                                                    RenderOptions.BitmapScalingMode="HighQuality" />
-                                            <TextBlock Text="{Binding Name}" Foreground="#F1F5F9" FontSize="11.5" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding Count, StringFormat= ×{0}}" Foreground="#34D399" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Name}" Foreground="#E5E9F0" FontSize="11.5" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Count, StringFormat= ×{0}}" Foreground="#22C55E" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Border>
                                 </DataTemplate>
@@ -231,12 +207,12 @@
                 <Border Grid.Column="2" Style="{StaticResource StudioCardBorder}">
                     <StackPanel>
                         <DockPanel Margin="0,0,0,10">
-                            <TextBlock DockPanel.Dock="Right" Text="{Binding TodayLootHeadline}" Foreground="#EBC56E" FontSize="13" FontWeight="Bold" VerticalAlignment="Center" />
-                            <TextBlock Text="本号今天一共捡到" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding TodayLootHeadline}" Foreground="#60A5FA" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <TextBlock Text="当前账号今日累计" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
                         </DockPanel>
 
                         <TextBlock Visibility="{Binding IsTodayLootEmpty, Converter={StaticResource BoolToVis}}"
-                                   Text="今天还没有拾取记录" Foreground="#64748B" FontSize="11.5" Margin="0,12,0,12" />
+                                   Text="今日暂无拾取记录" Foreground="#6B7280" FontSize="11.5" Margin="0,12,0,12" />
 
                         <ItemsControl ItemsSource="{Binding TodayLootItems}">
                             <ItemsControl.ItemsPanel>
@@ -246,15 +222,15 @@
                             </ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Background="#182130" BorderBrush="#29364C" BorderThickness="1"
-                                            CornerRadius="8" Padding="8,5" Margin="0,0,6,6">
+                                    <Border Background="#191D24" BorderBrush="#2A303C" BorderThickness="1"
+                                            CornerRadius="6" Padding="8,4" Margin="0,0,6,6">
                                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                            <Image Width="18" Height="18" Margin="0,0,5,0"
+                                            <Image Width="16" Height="16" Margin="0,0,5,0"
                                                    Source="{Binding IconFilePath, Converter={StaticResource IconConverter}}"
                                                    Visibility="{Binding HasIcon, Converter={StaticResource BoolToVis}}"
                                                    RenderOptions.BitmapScalingMode="HighQuality" />
                                             <TextBlock Text="{Binding Name}" Foreground="#CBD5E1" FontSize="11.5" VerticalAlignment="Center" />
-                                            <TextBlock Text="{Binding Count, StringFormat= ×{0}}" Foreground="#EBC56E" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding Count, StringFormat= ×{0}}" Foreground="#60A5FA" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                                         </StackPanel>
                                     </Border>
                                 </DataTemplate>

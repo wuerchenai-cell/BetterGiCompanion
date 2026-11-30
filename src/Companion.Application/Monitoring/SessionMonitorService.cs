@@ -59,6 +59,8 @@ public sealed class SessionMonitorService : IDisposable
 
     public event Action<SessionSnapshot>? SnapshotUpdated;
     public event Action<string>? AlertMessageGenerated;
+    /// <summary>异常自救带图预警事件：(诊断文案, 是否附带当前游戏现场截图)</summary>
+    public event Action<string, bool>? AlertMessageWithPhotoRequested;
     public event Action<PostCompletionPowerAction, int>? PowerCountdownTicked;
     public event Action? AutoExitRequested;
 
@@ -159,10 +161,11 @@ public sealed class SessionMonitorService : IDisposable
 
         _latest = snap;
 
-        // 1. 转发日志中产生的结构化通知（插队、弹栈、背包盘点、穿透报错否决假完成等）
+        // 1. 转发日志中产生的结构化通知（插队、弹栈、背包盘点、穿透报错否决假完成、切队失败自动附带现场截屏！）
         foreach (string alert in _source.ConsumePendingAlerts())
         {
-            EmitAlert(alert);
+            bool attachPhoto = alert.Contains("自动切队", StringComparison.Ordinal) && alert.Contains("未成功", StringComparison.Ordinal);
+            EmitAlert(alert, attachPhoto);
         }
         string? swNotice = _source.ConsumeAccountSwitchNotice();
         if (!string.IsNullOrWhiteSpace(swNotice))
@@ -258,23 +261,23 @@ public sealed class SessionMonitorService : IDisposable
             _ = _driver.EnsureGenshinFocusedAsync(bgiRoot, snap.IsChildSession);
         }
 
-        // 5. 严格受状态机约束的主动异常预警（仅当 IsActivelyWorking == true！待命态绝不误报！）
+        // 5. 严格受状态机约束的主动异常预警（仅当 IsActivelyWorking == true！高危异常自动附带游戏现场截图推送到 QQ！）
         if (snap.IsActivelyWorking && _settings.Current.QqProactiveAlertEnabled)
         {
             if (snap.StallSeconds >= 180 && (DateTime.UtcNow - _lastStallAlertUtc).TotalMinutes >= 10)
             {
                 _lastStallAlertUtc = DateTime.UtcNow;
-                EmitAlert($"⚠️ 疑似卡住提醒：【{snap.GroupName}】已超过 {(int)(snap.StallSeconds / 60)} 分钟无日志推进（当前：{snap.CurrentTaskName}），建议发「截屏」检查画面或发「停止」重来。");
+                EmitAlert($"⚠️ 疑似卡住提醒：【{snap.GroupName}】已超过 {(int)(snap.StallSeconds / 60)} 分钟无日志推进（当前：{snap.CurrentTaskName}）。\n快捷处置：回复「下一段」跳过 / 「停止」中止 / 「截屏」刷新画面。", attachScreenshot: true);
             }
             if (snap.RecentStuckRecoveries >= 4 && (DateTime.UtcNow - _lastStuckAlertUtc).TotalMinutes >= 8)
             {
                 _lastStuckAlertUtc = DateTime.UtcNow;
-                EmitAlert($"⚠️ 频繁卡地形预警：近 3 分钟内触发 {snap.RecentStuckRecoveries} 次脱离卡死（路线：{snap.CurrentTaskName}），可发「下一段」跳过或「截屏」查看。");
+                EmitAlert($"⚠️ 频繁卡地形预警：近 3 分钟内触发 {snap.RecentStuckRecoveries} 次脱离卡死（路线：{snap.CurrentTaskName}）。\n快捷处置：回复「下一段」跳过当前路线 / 「暂停」人工接管。", attachScreenshot: true);
             }
             if (snap.SessionDeathCount > _lastDeathAlertCount)
             {
                 _lastDeathAlertCount = snap.SessionDeathCount;
-                EmitAlert($"💀 角色阵亡提醒：本次挂机累计触发复苏界面 {snap.SessionDeathCount} 次（当前：{snap.CurrentTaskName}），建议检查奶妈/护盾队伍或战斗方案。");
+                EmitAlert($"💀 角色阵亡提醒：本次挂机累计触发复苏界面 {snap.SessionDeathCount} 次（当前：{snap.CurrentTaskName}）。\n建议检查治疗/护盾队伍或回复「换队 队伍名」切换稳妥阵容。", attachScreenshot: true);
             }
         }
         else
@@ -332,16 +335,23 @@ public sealed class SessionMonitorService : IDisposable
             }
         }
 
-        // 9. 全部任务自然完成后的 30 秒电源倒计时
+        // 9. 全部任务自然完成：主动推送清爽完工战报 + 按需启动 30 秒电源倒计时
         bool transitionedToDone =
             (_previousPhase is SessionRunPhase.RunningNormalGroup or SessionRunPhase.RunningScheduler) &&
             (snap.Phase is SessionRunPhase.Idle or SessionRunPhase.StandbyReady);
 
-        if (transitionedToDone && _orchestrator.PendingPowerAction != PostCompletionPowerAction.None && !_powerCountdownDeadline.HasValue)
+        if (transitionedToDone)
         {
-            _powerCountdownDeadline = DateTime.Now.AddSeconds(30);
-            string actName = _orchestrator.PendingPowerAction == PostCompletionPowerAction.Shutdown ? "关机" : "休眠";
-            EmitAlert($"⏻ 全部任务已完成！将在 30 秒后执行【{actName}】，发「取消关机」可立即中止。");
+            if (_orchestrator.PendingPowerAction != PostCompletionPowerAction.None && !_powerCountdownDeadline.HasValue)
+            {
+                _powerCountdownDeadline = DateTime.Now.AddSeconds(30);
+                string actName = _orchestrator.PendingPowerAction == PostCompletionPowerAction.Shutdown ? "关机" : "休眠";
+                EmitAlert(BuildCompletionReport(snap, $"将在 30 秒后自动{actName}，发送「取消关机」可立即中止。"));
+            }
+            else if (_settings.Current.QqProactiveAlertEnabled && !snap.LastRunWasIncomplete)
+            {
+                EmitAlert(BuildCompletionReport(snap, "当前已进入待命状态，发送新材料名即可继续排班。"));
+            }
         }
 
         if (_powerCountdownDeadline.HasValue)
@@ -395,11 +405,29 @@ public sealed class SessionMonitorService : IDisposable
         return snap;
     }
 
-    private void EmitAlert(string message)
+    private static string BuildCompletionReport(SessionSnapshot snap, string nextStepHint)
+    {
+        string acc = string.IsNullOrWhiteSpace(snap.CurrentAccount.DisplayLabel) ? "默认账号" : snap.CurrentAccount.DisplayLabel;
+        string elapsed = string.Empty;
+        if (snap.SessionStartTime.HasValue && snap.EffectiveElapsedSeconds >= 60)
+        {
+            var ts = TimeSpan.FromSeconds(snap.EffectiveElapsedSeconds);
+            elapsed = ts.TotalHours >= 1 ? $"｜耗时 {(int)ts.TotalHours}小时{ts.Minutes}分" : $"｜耗时 {(int)ts.TotalMinutes}分钟";
+        }
+        string lootLine = snap.SessionTotalLootCount > 0
+            ? $"本次收获：{snap.SessionTotalLootCount} 件" +
+              (snap.SessionNahidaBonusCount > 0 ? $"（含草神补录 +{snap.SessionNahidaBonusCount}）" : "") +
+              " · " + string.Join("、", snap.SessionLoot.Take(6).Select(x => $"{x.Name}×{x.Count}"))
+            : "本次收获：暂无拾取记录";
+        return $"任务已完成｜{acc}\n任务：{snap.GroupName}{elapsed}\n{lootLine}\n{nextStepHint}";
+    }
+
+    private void EmitAlert(string message, bool attachScreenshot = false)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
         _logger.Info("Alert", message);
         AlertMessageGenerated?.Invoke(message);
+        AlertMessageWithPhotoRequested?.Invoke(message, attachScreenshot);
     }
 
     public void Dispose()

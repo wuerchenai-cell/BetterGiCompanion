@@ -33,8 +33,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _enableCooldownGuard;
     [ObservableProperty] private bool _enableNahidaBagSync;
     [ObservableProperty] private bool _autoCheckUpdateOnStartup = true;
-    [ObservableProperty] private string _currentVersionText = "v2.2.0";
-    [ObservableProperty] private string _updateStatusText = "点击「立即检查更新」可确认是否有新版本";
+    [ObservableProperty] private string _currentVersionText = "v2.3.0";
+    [ObservableProperty] private string _updateStatusText = "启动后将自动检查最新版本，也可手动点击检查";
     [ObservableProperty] private bool _hasUpdateDownload;
     [ObservableProperty] private string _updateReleaseUrl = string.Empty;
     [ObservableProperty] private int _capsuleOpacityLevel;

@@ -1,14 +1,14 @@
-﻿// BetterGI Companion Studio V2.0 — 独立工程化统一任务与中断压栈调度引擎 (EngineVersion = 8)
+﻿// BetterGI Companion Studio V3.0 — 独立工程化统一任务与中断压栈调度引擎 (EngineVersion = 9)
 // 特性：
 // 1. 独立源码文件（EmbeddedResource 打包 + 版本/内容哈希双守卫，杜绝旧进程降级回写，支持同版本热修补）
-// 2. 支持 Pathing / SoloTask / CountInventoryItem 统一编排、多级外部中断压栈插队与断点续跑
-// 3. 严谨真假完成守卫（绝不因超时失败推进断点，存在失败路线输出 GROUP_INCOMPLETE）
-// 4. V2-Bug-02/13 全任务类型（含单条独立/背包任务）F10 取消落盘，按稳定 planSignature 跨重部署恢复 interrupted_session.json
+// 2. 全面支持 Pathing / AutoDomain(参数化秘境) / AutoLeyLine(参数化地脉花) / AutoBoss(40体力首领) / AutoStygian(幽境危战) / ClaimDaily(历练点) / SoloTask / CountInventoryItem 统一编排、多级外部中断压栈插队与断点续跑
+// 3. 严谨真假完成守卫（绝不因超时失败推进断点，存在失败路线输出 GROUP_INCOMPLETE）；秘境/地脉/首领默认严守绝不消耗脆弱树脂红线并输出 TASK_REWARDS 掉落回执
+// 4. V2-Bug-02/13 全任务类型（含单条独立/秘境/背包任务）F10 取消落盘，按稳定 planSignature 跨重部署恢复 interrupted_session.json
 // 5. V2-Bug-05/06/14 退门 OCR 优先点击 + 生产入口默认截屏 OCR 防点偏校验、件数基准失败不退化、大门进门失败不空跑且自动重试
 // 6. V8 草神（纳西妲）扫码采集背包净增校准：含 nahida_collect 的路线自动开跑前采基准、跑中/收尾输出 BAG_SYNC 真实净增，零虚报零重复累加！
-// 7. 同时兼容 BetterGI JS 沙箱执行与 Node.js 离线单元测试！
+// 7. 向下兼容 BetterGI 0.44~0.67+ 各版本（运行时检测新 API，低版本自动降级不崩溃），同时兼容 Node.js 离线单元测试！
 
-const ENGINE_VERSION = 8;
+const ENGINE_VERSION = 9;
 
 function isCancelError(err) {
     const msg = String(err || "");
@@ -47,6 +47,16 @@ function normalizeStage(s, fallbackName) {
         bagSyncItemName: (s && s.bagSyncItemName) ? String(s.bagSyncItemName).trim() : "",
         bagSyncInterval: Math.max(1, Number((s && s.bagSyncInterval) || 5)),
         partyName: (s && s.partyName) ? String(s.partyName) : "",
+        // V9 参数化秘境 / 地脉 / 首领扩展字段（默认严格保护脆弱树脂）
+        domainName: (s && s.domainName) ? String(s.domainName).trim() : "",
+        roundCount: Math.max(0, Number((s && s.roundCount) || 0)),
+        sundaySelectedValue: (s && s.sundaySelectedValue) ? String(s.sundaySelectedValue).trim() : "",
+        autoArtifactSalvage: Boolean(s && s.autoArtifactSalvage),
+        allowFragileResin: Boolean(s && s.allowFragileResin === true),
+        leyLineType: (s && s.leyLineType) ? String(s.leyLineType).trim() : "",
+        leyLineCountry: (s && s.leyLineCountry) ? String(s.leyLineCountry).trim() : "蒙德",
+        friendshipPartyName: (s && s.friendshipPartyName) ? String(s.friendshipPartyName).trim() : "",
+        bossName: (s && s.bossName) ? String(s.bossName).trim() : "",
         routes: Array.isArray(s && s.routes) ? s.routes.slice() : [],
         nextIdx: typeof (s && s.nextIdx) === "number" ? s.nextIdx : -1,
         isInterrupt: Boolean(s && s.isInterrupt)
@@ -96,7 +106,7 @@ function computePlanSignature(stages) {
         const rCnt = s.routes.length;
         const rFirst = rCnt > 0 ? s.routes[0] : "";
         const rLast = rCnt > 0 ? s.routes[rCnt - 1] : "";
-        parts.push(`${s.taskKind}|${s.groupName}|${s.soloTaskName}|${s.durationMinutes}|${s.targetItemName}|${s.targetItemCount}|${s.partyName}|${rCnt}|${rFirst}|${rLast}`);
+        parts.push(`${s.taskKind}|${s.groupName}|${s.soloTaskName}|${s.domainName}|${s.leyLineType}|${s.bossName}|${s.roundCount}|${s.durationMinutes}|${s.targetItemName}|${s.targetItemCount}|${s.partyName}|${rCnt}|${rFirst}|${rLast}`);
     }
     const text = parts.join(";");
     // 确定性 FNV-1a 64-bit 风格双哈希（不依赖 Node crypto，BetterGI V8 沙箱与 Node 100% 通用）
@@ -161,8 +171,34 @@ async function runSchedulerEngine(env) {
     const {
         fileApi, logApi, genshinApi, dispatcherApi, pathingApi,
         sleepFn, clickFn, keyPressFn, setGameMetricsFn, createSoloTask, createRealtimeTimer,
-        captureGameRegionFn, recognitionObjectApi
+        captureGameRegionFn, recognitionObjectApi,
+        createAutoDomainParam, createAutoLeyLineParam, createAutoBossParam, createAutoStygianParam
     } = env;
+
+    function extractPositiveRewardMap(resObj) {
+        if (!resObj || typeof resObj !== "object") return null;
+        const map = {};
+        let count = 0;
+        try {
+            for (const k of Object.keys(resObj)) {
+                const v = Number(resObj[k]);
+                if (k && Number.isFinite(v) && v > 0) {
+                    map[String(k).trim()] = Math.round(v);
+                    count++;
+                }
+            }
+        } catch (_) {}
+        return count > 0 ? map : null;
+    }
+
+    function emitRewardsMarker(kind, groupName, resObj) {
+        const map = extractPositiveRewardMap(resObj);
+        if (!map) return;
+        try {
+            const payload = JSON.stringify(map);
+            logApi.info(`[HUD_SCHEDULER] TASK_REWARDS KIND="${sanitizeLogToken(kind)}" GROUP="${sanitizeLogToken(groupName)}" DATA=${payload}`);
+        } catch (_) {}
+    }
     const verifyStillInWorldFn = typeof env.verifyStillInWorldFn === "function"
         ? env.verifyStillInWorldFn
         : createDefaultWorldVerifier(captureGameRegionFn, recognitionObjectApi);
@@ -773,6 +809,229 @@ async function runSchedulerEngine(env) {
             continue;
         }
 
+        // 分支 D：V9 参数化自动秘境（支持指定秘境、指定次数/清体力、周日序号、防误消耗脆弱树脂、掉落回执入账）
+        if (task.taskKind === "auto_domain") {
+            const domainName = task.domainName || task.groupName;
+            const cleanParty = sanitizePartyName(task.partyName);
+            const roundNum = Math.max(0, Number(task.roundCount || 0));
+            logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=${Math.max(1, roundNum || 1)} OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
+            writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+            try {
+                const runDomainFn = (dispatcherApi && (dispatcherApi.runAutoDomainTask || dispatcherApi.RunAutoDomainTask))
+                    ? (dispatcherApi.runAutoDomainTask || dispatcherApi.RunAutoDomainTask).bind(dispatcherApi)
+                    : null;
+                let res = null;
+                if (runDomainFn && typeof createAutoDomainParam === "function") {
+                    const param = createAutoDomainParam(roundNum);
+                    if (domainName) param.DomainName = domainName;
+                    if (cleanParty) param.PartyName = cleanParty;
+                    if (task.sundaySelectedValue) param.SundaySelectedValue = String(task.sundaySelectedValue);
+                    param.AutoArtifactSalvage = Boolean(task.autoArtifactSalvage);
+                    // 铁律：默认绝不消耗脆弱树脂，仅使用原粹/浓缩树脂清体力
+                    param.SpecifyResinUse = false;
+                    if ("UseFragileResin" in param) param.UseFragileResin = Boolean(task.allowFragileResin);
+                    if ("useFragileResin" in param) param.useFragileResin = Boolean(task.allowFragileResin);
+                    res = await runDomainFn(param);
+                } else {
+                    if (cleanParty) await switchPartySafe(cleanParty);
+                    logApi.warn("[定时排班] 当前 BetterGI 版本不支持参数化 AutoDomainParam，已优雅降级执行原生 AutoDomain（使用 BetterGI 界面当前所选秘境）。");
+                    res = await dispatcherApi.runTask(createSoloTask("AutoDomain"));
+                }
+                emitRewardsMarker("domain", task.groupName, res);
+                const statusText = formatRewardObject(res);
+                completedStageCount++;
+                lastStandbyReason = "COMPLETED";
+                writeRuntimeMirror("running", task, Math.max(1, roundNum || 1), interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="${sanitizeLogToken(statusText)}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            } catch (err) {
+                if (isCancelError(err)) {
+                    persistInterruptedSession(task, 0, 0);
+                    writeRuntimeMirror("cancelled", task, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    return;
+                }
+                const errText = sanitizeLogToken(String(err || "秘境执行异常"));
+                lastStandbyReason = "FAILED";
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="异常: ${errText}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            }
+            continue;
+        }
+
+        // 分支 E：V9 参数化自动地脉花（摩拉/经验书、国家、次数/清体力、战斗队 + 好感队自动协同）
+        if (task.taskKind === "auto_leyline") {
+            const count = Math.max(0, Number(task.roundCount || 0));
+            const country = task.leyLineCountry || "蒙德";
+            const leyType = task.leyLineType || "藏金之花";
+            const cleanTeam = sanitizePartyName(task.partyName);
+            const cleanFriend = sanitizePartyName(task.friendshipPartyName);
+            logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=${Math.max(1, count || 1)} OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
+            writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+            try {
+                const runLeyFn = (dispatcherApi && (dispatcherApi.runAutoLeyLineOutcropTask || dispatcherApi.RunAutoLeyLineOutcropTask))
+                    ? (dispatcherApi.runAutoLeyLineOutcropTask || dispatcherApi.RunAutoLeyLineOutcropTask).bind(dispatcherApi)
+                    : null;
+                let res = null;
+                if (runLeyFn && typeof createAutoLeyLineParam === "function") {
+                    const param = createAutoLeyLineParam(count > 0 ? count : 1, country, leyType);
+                    if (cleanTeam) {
+                        param.team = cleanTeam;
+                        if ("Team" in param) param.Team = cleanTeam;
+                    }
+                    if (cleanFriend) {
+                        param.friendshipTeam = cleanFriend;
+                        if ("FriendshipTeam" in param) param.FriendshipTeam = cleanFriend;
+                    }
+                    param.isResinExhaustionMode = (count <= 0);
+                    param.useFragileResin = Boolean(task.allowFragileResin);
+                    if ("UseFragileResin" in param) param.UseFragileResin = Boolean(task.allowFragileResin);
+                    res = await runLeyFn(param);
+                } else {
+                    if (cleanTeam) await switchPartySafe(cleanTeam);
+                    logApi.warn("[定时排班] 当前 BetterGI 版本不支持参数化 AutoLeyLineOutcropParam，已优雅降级执行原生 AutoLeyLineOutcrop。");
+                    res = await dispatcherApi.runTask(createSoloTask("AutoLeyLineOutcrop"));
+                }
+                emitRewardsMarker("leyline", task.groupName, res);
+                const statusText = formatRewardObject(res);
+                completedStageCount++;
+                lastStandbyReason = "COMPLETED";
+                writeRuntimeMirror("running", task, Math.max(1, count || 1), interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="${sanitizeLogToken(statusText)}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            } catch (err) {
+                if (isCancelError(err)) {
+                    persistInterruptedSession(task, 0, 0);
+                    writeRuntimeMirror("cancelled", task, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    return;
+                }
+                const errText = sanitizeLogToken(String(err || "地脉执行异常"));
+                lastStandbyReason = "FAILED";
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="异常: ${errText}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            }
+            continue;
+        }
+
+        // 分支 F：V9 参数化 40 体力首领 BOSS（支持指定首领、次数、攻坚队、战后回神像、掉落回执入账）
+        if (task.taskKind === "auto_boss") {
+            const bossName = task.bossName || task.groupName;
+            const runCount = Math.max(1, Number(task.roundCount || 1));
+            const cleanTeam = sanitizePartyName(task.partyName);
+            logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=${runCount} OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
+            writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+            try {
+                const runBossFn = (dispatcherApi && (dispatcherApi.runAutoBossTask || dispatcherApi.RunAutoBossTask))
+                    ? (dispatcherApi.runAutoBossTask || dispatcherApi.RunAutoBossTask).bind(dispatcherApi)
+                    : null;
+                let res = null;
+                if (runBossFn && typeof createAutoBossParam === "function") {
+                    const param = createAutoBossParam();
+                    param.bossName = bossName;
+                    if ("BossName" in param) param.BossName = bossName;
+                    if (cleanTeam) {
+                        param.teamName = cleanTeam;
+                        if ("TeamName" in param) param.TeamName = cleanTeam;
+                    }
+                    param.runCount = runCount;
+                    if ("RunCount" in param) param.RunCount = runCount;
+                    param.returnToStatueAfterEachRound = true;
+                    param.useFragileResin = Boolean(task.allowFragileResin);
+                    res = await runBossFn(param);
+                } else {
+                    throw new Error("当前 BetterGI 版本暂未内置 AutoBossParam 接口，请升级 BetterGI 后再执行参数化首领讨伐。");
+                }
+                emitRewardsMarker("boss", task.groupName, res);
+                const statusText = formatRewardObject(res);
+                completedStageCount++;
+                lastStandbyReason = "COMPLETED";
+                writeRuntimeMirror("running", task, runCount, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="${sanitizeLogToken(statusText)}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            } catch (err) {
+                if (isCancelError(err)) {
+                    persistInterruptedSession(task, 0, 0);
+                    writeRuntimeMirror("cancelled", task, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    return;
+                }
+                const errText = sanitizeLogToken(String(err || "首领讨伐异常"));
+                lastStandbyReason = "FAILED";
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="异常: ${errText}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            }
+            continue;
+        }
+
+        // 分支 G：V9 幽境危战 (AutoStygianOnslaught)
+        if (task.taskKind === "auto_stygian") {
+            const cleanTeam = sanitizePartyName(task.partyName);
+            logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=1 OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
+            writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+            try {
+                if (cleanTeam) await switchPartySafe(cleanTeam);
+                const runStygianFn = (dispatcherApi && (dispatcherApi.runAutoStygianOnslaughtTask || dispatcherApi.RunAutoStygianOnslaughtTask))
+                    ? (dispatcherApi.runAutoStygianOnslaughtTask || dispatcherApi.RunAutoStygianOnslaughtTask).bind(dispatcherApi)
+                    : null;
+                let res = null;
+                if (runStygianFn && typeof createAutoStygianParam === "function") {
+                    res = await runStygianFn(createAutoStygianParam());
+                } else {
+                    res = await dispatcherApi.runTask(createSoloTask("AutoStygianOnslaught"));
+                }
+                emitRewardsMarker("stygian", task.groupName, res);
+                const statusText = formatRewardObject(res);
+                completedStageCount++;
+                lastStandbyReason = "COMPLETED";
+                writeRuntimeMirror("running", task, 1, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="${sanitizeLogToken(statusText)}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            } catch (err) {
+                if (isCancelError(err)) {
+                    persistInterruptedSession(task, 0, 0);
+                    writeRuntimeMirror("cancelled", task, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    return;
+                }
+                const errText = sanitizeLogToken(String(err || "幽境危战异常"));
+                lastStandbyReason = "FAILED";
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="异常: ${errText}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            }
+            continue;
+        }
+
+        // 分支 H：V9 一键领取历练点奖励
+        if (task.taskKind === "claim_daily") {
+            logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=1 OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
+            writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+            try {
+                if (genshinApi && typeof genshinApi.claimEncounterPointsRewards === "function") {
+                    await genshinApi.claimEncounterPointsRewards();
+                } else {
+                    throw new Error("当前 BetterGI 版本暂不支持 claimEncounterPointsRewards 接口");
+                }
+                completedStageCount++;
+                lastStandbyReason = "COMPLETED";
+                writeRuntimeMirror("running", task, 1, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="历练点奖励已领取"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            } catch (err) {
+                if (isCancelError(err)) {
+                    persistInterruptedSession(task, 0, 0);
+                    writeRuntimeMirror("cancelled", task, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    return;
+                }
+                const errText = sanitizeLogToken(String(err || "领取历练点异常"));
+                lastStandbyReason = "FAILED";
+                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="异常: ${errText}"`);
+                activeTriggers = applyActiveTriggers(activeTriggers);
+            }
+            continue;
+        }
+
         // 分支 C：大世界地图追踪路线 (Pathing)
         if (!task.routes || task.routes.length === 0) continue;
 
@@ -1078,6 +1337,10 @@ if (typeof module !== "undefined" && module.exports) {
             setGameMetricsFn: setGameMetrics,
             createSoloTask: (name, args) => args ? new SoloTask(name, args) : new SoloTask(name),
             createRealtimeTimer: (name) => new RealtimeTimer(name),
+            createAutoDomainParam: typeof AutoDomainParam === "function" ? (roundNum) => new AutoDomainParam(roundNum) : null,
+            createAutoLeyLineParam: typeof AutoLeyLineOutcropParam === "function" ? (count, country, type) => new AutoLeyLineOutcropParam(count, country, type) : null,
+            createAutoBossParam: typeof AutoBossParam === "function" ? () => new AutoBossParam() : null,
+            createAutoStygianParam: typeof AutoStygianOnslaughtParam === "function" ? () => new AutoStygianOnslaughtParam() : null,
             captureGameRegionFn: capFn,
             recognitionObjectApi: roApi,
             verifyStillInWorldFn: createDefaultWorldVerifier(capFn, roApi)

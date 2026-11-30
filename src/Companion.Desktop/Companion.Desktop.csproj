@@ -6,10 +6,14 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AssemblyName>BgiHudPlugin</AssemblyName>
     <RootNamespace>Companion.Desktop</RootNamespace>
-    <Description>BetterGI Companion Studio V2.0 — 企业级 BetterGI 伴随中控、双号免密调度、显式状态机与 QQ 远程智能控制</Description>
+    <Description>BetterGI Companion — BetterGI 原神伴随控制与多账号任务调度客户端</Description>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\app.ico" LogicalName="Companion.Desktop.Assets.app.ico" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="3.0.5" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />

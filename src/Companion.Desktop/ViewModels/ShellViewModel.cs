@@ -30,7 +30,7 @@ public sealed partial class ShellViewModel : ObservableObject
     [ObservableProperty] private SolidColorBrush _topPhaseSoft = PhaseVisualHelper.GetPhaseSoftBackground(SessionRunPhase.Offline);
 
     // 开源版启动自动检查更新横幅
-    [ObservableProperty] private string _currentVersionBadge = "v2.2.0";
+    [ObservableProperty] private string _currentVersionBadge = "v2.3.0";
     [ObservableProperty] private bool _hasNewVersionAvailable;
     [ObservableProperty] private string _updateBannerHeadline = string.Empty;
     [ObservableProperty] private string _updateBannerDetail = string.Empty;
@@ -178,8 +178,8 @@ public sealed partial class ShellViewModel : ObservableObject
     [RelayCommand]
     private async Task QuickSwitchAccountAsync()
     {
-        Dashboard.ShowExternalFeedback("正在帮你自动切换账号...");
-        Accounts.ShowExternalFeedback("正在帮你自动切换账号...");
+        Dashboard.ShowExternalFeedback("正在执行账号切换...");
+        Accounts.ShowExternalFeedback("正在执行账号切换...");
         var r = await _orchestrator.SwitchAccountFromVaultAsync(null, null);
         Dashboard.ShowExternalFeedback(r.Message);
         Accounts.ShowExternalFeedback(r.Message);

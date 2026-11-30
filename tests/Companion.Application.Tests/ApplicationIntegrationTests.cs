@@ -211,10 +211,10 @@ public sealed class ApplicationIntegrationTests : IDisposable
     }
 
     private (SessionMonitorService Monitor, CommandOrchestrator Orchestrator, FakeAutomationDriver Driver, JsonCooldownStore Cooldowns, TargetCatalogProvider Catalog, SchedulerEngineBridge Bridge, FakeVaultStore Vault)
-        BuildStack()
+        BuildStack(JsonSettingsStore? sharedSettings = null)
     {
         var logger = new StructuredAuditLogger(_dataDir);
-        var settings = new JsonSettingsStore(_dataDir);
+        var settings = sharedSettings ?? new JsonSettingsStore(_dataDir);
         settings.Current.BgiRootPath = _bgiRoot;
         var cooldowns = new JsonCooldownStore(_dataDir);
         var catalog = new TargetCatalogProvider();
@@ -793,11 +793,15 @@ public sealed class ApplicationIntegrationTests : IDisposable
             SessionSnapshot currentState,
             IReadOnlyList<string> sampleTargetNames,
             IReadOnlyList<string> accountLabels,
-            CancellationToken ct = default)
+            CancellationToken ct = default,
+            AiAgentContext? extraContext = null)
         {
             CallCount++;
             return Task.FromResult<(IReadOnlyList<string>, string?)>((_commands, null));
         }
+
+        public Task<(bool Ok, string Message)> TestConnectionAsync(CompanionSettings settings, CancellationToken ct = default)
+            => Task.FromResult((true, "OK"));
     }
 
     [Fact]
@@ -956,7 +960,7 @@ public sealed class ApplicationIntegrationTests : IDisposable
         // 2. 手机发任意操作指令（如「定时暂停 15分钟」「暂停」） -> 回复自动附带「当前已刷进度与内容」含进度与具体材料明细！
         var timerReply = await cmd.ExecuteAsync("定时暂停 15分钟");
         Assert.Contains("15 分钟", timerReply.Text);
-        Assert.Contains("当前已刷进度与内容", timerReply.Text);
+        Assert.Contains("当前进度：", timerReply.Text);
         Assert.Contains("水晶块（1/2", timerReply.Text);
         Assert.Contains("水晶块×2", timerReply.Text);
         Assert.Contains("白铁块×1", timerReply.Text);
@@ -1300,9 +1304,176 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var cmd = new NaturalLanguageCommander(orch, cat2, vault, cooldowns, settings, driver, diag, logger);
         monitor.PollOnce();
         var menuReply = await cmd.ExecuteAsync("菜单");
-        foreach (string kw in new[] { "状态", "截屏", "插队", "排队", "撤回", "养 阿罗夏", "查背包", "设置挖矿队", "本号无草神", "30分钟后暂停", "刷完关机", "空号待命", "一条龙", "自动秘境", "冷却" })
+        foreach (string kw in new[] { "状态", "截屏", "插队", "排队", "撤回", "养 阿罗夏", "查背包", "设置挖矿队", "本号无草神", "30分钟后暂停", "刷完关机", "空号待命", "一条龙", "虹灵的净土", "全号清日常", "冷却" })
         {
             Assert.Contains(kw, menuReply.Text);
         }
+    }
+
+    // ==================== 事故 Z（v2.3.0 智能 QQ 交互：多目标连刷 + 裸词识别 + 空队名选队 + 定时播报 + 直接养角色） ====================
+    [Fact]
+    public async Task IncidentZ_SmartQqInteractions_MultiFarm_BareWord_EmptyPartyPick_AndDirectBuild()
+    {
+        Directory.CreateDirectory(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "蒙德", "风车菊"));
+        File.WriteAllText(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "蒙德", "风车菊", "01.json"), "{}");
+        Directory.CreateDirectory(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "至冬", "植绒草"));
+        File.WriteAllText(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "至冬", "植绒草", "01.json"), "{}");
+        Directory.CreateDirectory(Path.Combine(_bgiRoot, "User", "AutoPathing", "敌人与魔物", "异种合成魔兽"));
+        File.WriteAllText(Path.Combine(_bgiRoot, "User", "AutoPathing", "敌人与魔物", "异种合成魔兽", "01.json"), "{}");
+
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+        monitor.PollOnce();
+
+        // 1. 「指令集」准确打开菜单
+        var helpReply = await cmd.ExecuteAsync("指令集");
+        Assert.Contains("指令手册", helpReply.Text);
+
+        // 2. 一句多目标连刷：同时下发慕风蘑菇 + 风车菊两段排班
+        var multiReply = await cmd.ExecuteAsync("刷 慕风蘑菇 和 风车菊");
+        Assert.Contains("慕风蘑菇", multiReply.Text);
+        Assert.Contains("风车菊", multiReply.Text);
+        string schedPath = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler", "schedule.json");
+        var sched = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        Assert.Equal(2, sched["stages"]!.AsArray().Count);
+
+        // 3. 「直接养 阿罗夏」免二次确认直接启动植绒草 + 异种合成魔兽连刷
+        var directBuildReply = await cmd.ExecuteAsync("直接养 阿罗夏");
+        Assert.Contains("已启动【阿罗夏】养成连刷", directBuildReply.Text);
+        var sched2 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        Assert.Equal(2, sched2["stages"]!.AsArray().Count);
+        Assert.Equal("植绒草", sched2["stages"]![0]!["groupName"]!.GetValue<string>());
+        Assert.Equal("异种合成魔兽", sched2["stages"]![1]!["groupName"]!.GetValue<string>());
+
+        // 4. 裸发材料名「慕风蘑菇」-> 智能识别并回 1 立即执行
+        var bareReply = await cmd.ExecuteAsync("慕风蘑菇");
+        Assert.Contains("识别到目标", bareReply.Text);
+        var pickReply = await cmd.ExecuteAsync("1");
+        Assert.Contains("慕风蘑菇", pickReply.Text);
+
+        // 5. 裸发「换队」-> 列出已保存队伍，回 1 触发切队
+        var pref = settings.Current.GetOrCreateAccountPreference(monitor.LatestSnapshot.CurrentAccount.AccountKey);
+        pref.CombatPartyName = "妮露绽放队";
+        settings.Save();
+        var emptyPartyReply = await cmd.ExecuteAsync("换队");
+        Assert.Contains("妮露绽放队", emptyPartyReply.Text);
+        var pickPartyReply = await cmd.ExecuteAsync("1");
+        Assert.Contains("妮露绽放队", pickPartyReply.Text);
+
+        // 6. 手机设置与关闭定时汇报
+        var repReply = await cmd.ExecuteAsync("每20分钟汇报");
+        Assert.Equal(20, settings.Current.QqAutoReportIntervalMinutes);
+        Assert.Contains("20 分钟", repReply.Text);
+        await cmd.ExecuteAsync("关闭定时汇报");
+        Assert.Equal(0, settings.Current.QqAutoReportIntervalMinutes);
+    }
+
+    // ==================== 事故 AA（v3.0.0 完全体：原生含 JS 配置组双模直启 + 秘境/地脉/首领 + 脆弱树脂红线 + 掉落回执入账 + 异常带图推送） ====================
+    [Fact]
+    public async Task IncidentAA_V3_NativeJsGroup_Domains_Rewards_SixParties_AndPhotoAlert()
+    {
+        // 1. 社区实测复现：创建纯 JS 配置组 + JS/Pathing 混合配置组 + 独立 JS 脚本
+        string sgDir = Path.Combine(_bgiRoot, "User", "ScriptGroup");
+        File.WriteAllText(Path.Combine(sgDir, "纯JS每日尘歌壶.json"), """
+            {
+              "name": "纯JS每日尘歌壶",
+              "projects": [
+                { "name": "尘歌壶洞天百宝购买", "folderName": "尘歌壶洞天百宝购买", "type": "Javascript", "status": "Enabled" }
+              ]
+            }
+            """, Encoding.UTF8);
+
+        string teapotJsDir = Path.Combine(_bgiRoot, "User", "JsScript", "TeapotBuy");
+        Directory.CreateDirectory(teapotJsDir);
+        File.WriteAllText(Path.Combine(teapotJsDir, "main.js"), "// mock js", Encoding.UTF8);
+        File.WriteAllText(Path.Combine(teapotJsDir, "manifest.json"), """{"name":"尘歌壶洞天百宝购买"}""", Encoding.UTF8);
+
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+        monitor.PollOnce();
+
+        // 验证原生含 JS 配置组与独立 JS 脚本全部被收录且不被丢弃！
+        var targets = catalog.GetUnifiedTargets(_bgiRoot, forceRefresh: true);
+        var nativeJsGrp = targets.FirstOrDefault(t => t.GroupName == "纯JS每日尘歌壶");
+        Assert.NotNull(nativeJsGrp);
+        Assert.True(nativeJsGrp!.IsNativeScriptGroup);
+
+        var standaloneJs = targets.FirstOrDefault(t => t.SourceKey == "js:TeapotBuy");
+        Assert.NotNull(standaloneJs);
+        Assert.Equal("尘歌壶洞天百宝购买", standaloneJs!.GroupName);
+
+        // 验证原生含 JS 配置组走原生调度器直启（触发名 = 纯JS每日尘歌壶，绝不丢失 JS 脚本！）
+        var jsGrpReply = await cmd.ExecuteAsync("跑 纯JS每日尘歌壶");
+        Assert.Contains("原生调度器直启", jsGrpReply.Text);
+        Assert.Contains("TRIGGER:Group:纯JS每日尘歌壶", driver.RecordedCalls);
+
+        // 2. 设置 6 场景队伍（秘境队 / 首领队 / 好感队）并通过 QQ 下发秘境/地脉/首领指令
+        await cmd.ExecuteAsync("设置秘境队 雷九万班");
+        await cmd.ExecuteAsync("设置首领队 仆人队");
+        await cmd.ExecuteAsync("设置好感队 好感队");
+        var prefReply = await cmd.ExecuteAsync("查配队");
+        Assert.Contains("雷九万班", prefReply.Text);
+        Assert.Contains("仆人队", prefReply.Text);
+        Assert.Contains("好感队", prefReply.Text);
+
+        var domReply = await cmd.ExecuteAsync("打 4 把 虹灵的净土");
+        Assert.Contains("脆弱树脂保护", domReply.Text);
+        string schedPath = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler", "schedule.json");
+        var domSched = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        var st0 = domSched["stages"]![0]!;
+        Assert.Equal("auto_domain", st0["taskKind"]!.GetValue<string>());
+        Assert.Equal("虹灵的净土", st0["domainName"]!.GetValue<string>());
+        Assert.Equal(4, st0["roundCount"]!.GetValue<int>());
+        Assert.Equal("雷九万班", st0["partyName"]!.GetValue<string>());
+        Assert.False(st0["allowFragileResin"]!.GetValue<bool>());
+
+        var leyReply = await cmd.ExecuteAsync("刷 3 次 璃月 摩拉花");
+        Assert.Contains("摩拉", leyReply.Text);
+        var leySched = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        var stLey = leySched["stages"]![0]!;
+        Assert.Equal("auto_leyline", stLey["taskKind"]!.GetValue<string>());
+        Assert.Equal("璃月", stLey["leyLineCountry"]!.GetValue<string>());
+        Assert.Equal("藏金之花", stLey["leyLineType"]!.GetValue<string>());
+        Assert.Equal(3, stLey["roundCount"]!.GetValue<int>());
+        Assert.Equal("好感队", stLey["friendshipPartyName"]!.GetValue<string>());
+
+        var bossReply = await cmd.ExecuteAsync("打 2 次 水形幻人");
+        Assert.Contains("水形幻人", bossReply.Text);
+        var bossSched = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        var stBoss = bossSched["stages"]![0]!;
+        Assert.Equal("auto_boss", stBoss["taskKind"]!.GetValue<string>());
+        Assert.Equal("水形幻人", stBoss["bossName"]!.GetValue<string>());
+        Assert.Equal(2, stBoss["roundCount"]!.GetValue<int>());
+        Assert.Equal("仆人队", stBoss["partyName"]!.GetValue<string>());
+
+        // 3. 验证 V9 TASK_REWARDS 掉落回执自动计入实时账本 + 角色阵亡触发带图预警
+        var photoAlerts = new List<(string Msg, bool Photo)>();
+        monitor.AlertMessageWithPhotoRequested += (m, p) => photoAlerts.Add((m, p));
+
+        string logPath = BgiLogStreamReader.GetTodayLogPath(_bgiRoot);
+        File.WriteAllText(logPath, """
+            [16:00:00.000] [INF] 配置组 "定时分段排班" 加载完成，共1个脚本
+            [16:00:01.000] [INF] [HUD_SCHEDULER] STAGE 1/1 GROUP="虹灵的净土" LIMIT_MIN=0 ROUTES=4 OFFSET=0 NEXT="原地待命"
+            """);
+        monitor.PollOnce();
+
+        File.AppendAllText(logPath, """
+
+            [16:01:20.000] [INF] [HUD_SCHEDULER] TASK_REWARDS KIND="domain" GROUP="虹灵的净土" DATA={"黑曜秘典之羽":2,"烬城勇者绘卷":3}
+            [16:01:30.000] [WRN] 检测到复苏界面
+            """);
+        var snapAfter = monitor.PollOnce();
+        Assert.Equal(5, snapAfter.SessionTotalLootCount);
+        Assert.Contains(snapAfter.SessionLoot, l => l.Name == "黑曜秘典之羽" && l.Count == 2);
+        Assert.Contains(snapAfter.SessionLoot, l => l.Name == "烬城勇者绘卷" && l.Count == 3);
+        Assert.Contains(photoAlerts, a => a.Photo && a.Msg.Contains("角色阵亡"));
     }
 }

@@ -34,6 +34,10 @@ public sealed partial class AccountsViewModel : ObservableObject
     [ObservableProperty] private string _selectedMiningParty = string.Empty;
     [ObservableProperty] private string _selectedCombatParty = string.Empty;
     [ObservableProperty] private string _selectedGatherParty = string.Empty;
+    [ObservableProperty] private string _selectedDomainParty = string.Empty;
+    [ObservableProperty] private string _selectedBossParty = string.Empty;
+    [ObservableProperty] private string _selectedFriendshipParty = string.Empty;
+    [ObservableProperty] private string _autopilotButtonText = "全号巡航(一条龙)";
     [ObservableProperty] private string _feedbackMessage = string.Empty;
     [ObservableProperty] private bool _hasFeedback;
 
@@ -66,22 +70,26 @@ public sealed partial class AccountsViewModel : ObservableObject
             ? (string.IsNullOrWhiteSpace(SelectedProfile.Alias) ? SelectedProfile.MaskedUid : SelectedProfile.Alias)
             : cur.DisplayLabel;
 
-        SelectedPrefTitle = $"正在设置账号【{label}】的草神与自动切队";
+        SelectedPrefTitle = $"账号偏好：{label}";
         var pref = _settings.Current.TryGetAccountPreference(key);
         SelectedHasNahida = pref?.HasNahida ?? false;
         SelectedMiningParty = pref?.MiningPartyName ?? string.Empty;
         SelectedCombatParty = pref?.CombatPartyName ?? string.Empty;
         SelectedGatherParty = pref?.GatherPartyName ?? string.Empty;
+        SelectedDomainParty = pref?.DomainPartyName ?? string.Empty;
+        SelectedBossParty = pref?.BossPartyName ?? string.Empty;
+        SelectedFriendshipParty = pref?.FriendshipPartyName ?? string.Empty;
     }
 
     public void UpdateFromSnapshot(SessionSnapshot s)
     {
         CurrentAccountSummary = $"{s.CurrentAccount.DisplayLabel} ({s.CurrentAccount.MaskedUid}) · {s.PhaseDisplayName} · 识别来源：{s.CurrentAccount.DetectionSource}";
+        AutopilotButtonText = _orchestrator.IsAutopilotRunning ? "中止全号巡航" : "全号巡航(一条龙)";
         string inspectKey = SelectedProfile?.AccountKey ?? s.CurrentAccount.AccountKey;
         string inspectLabel = SelectedProfile != null
             ? (string.IsNullOrWhiteSpace(SelectedProfile.Alias) ? SelectedProfile.MaskedUid : SelectedProfile.Alias)
             : s.CurrentAccount.DisplayLabel;
-        CooldownSectionTitle = $"账号【{inspectLabel}】正在冷却的材料（分号严格隔离）";
+        CooldownSectionTitle = $"冷却状态 · {inspectLabel}";
         RefreshLists(inspectKey);
     }
 
@@ -187,6 +195,21 @@ public sealed partial class AccountsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void ToggleMultiAccountAutopilot()
+    {
+        if (_orchestrator.IsAutopilotRunning)
+        {
+            var cRes = _orchestrator.CancelMultiAccountAutopilot();
+            AutopilotButtonText = "全号巡航(一条龙)";
+            Notify(cRes.Message);
+            return;
+        }
+        var res = _orchestrator.StartMultiAccountAutopilot("一条龙", PostCompletionPowerAction.None);
+        AutopilotButtonText = _orchestrator.IsAutopilotRunning ? "中止全号巡航" : "全号巡航(一条龙)";
+        Notify(res.Message);
+    }
+
+    [RelayCommand]
     private void SaveSelectedAccountPreferences()
     {
         var cur = _orchestrator.CurrentSnapshot.CurrentAccount;
@@ -202,11 +225,14 @@ public sealed partial class AccountsViewModel : ObservableObject
 
         var pref = _settings.Current.GetOrCreateAccountPreference(key);
         pref.HasNahida = SelectedHasNahida;
-        pref.MiningPartyName = (SelectedMiningParty ?? string.Empty).Trim();
-        pref.CombatPartyName = (SelectedCombatParty ?? string.Empty).Trim();
-        pref.GatherPartyName = (SelectedGatherParty ?? string.Empty).Trim();
+        pref.MiningPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedMiningParty);
+        pref.CombatPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedCombatParty);
+        pref.GatherPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedGatherParty);
+        pref.DomainPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedDomainParty);
+        pref.BossPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedBossParty);
+        pref.FriendshipPartyName = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(SelectedFriendshipParty);
         _settings.Save();
-        Notify($"✅ 已保存账号【{label}】配置：{(SelectedHasNahida ? "有草神" : "无草神（走通用路线）")} · 挖矿队={(string.IsNullOrWhiteSpace(pref.MiningPartyName) ? "未设" : pref.MiningPartyName)} · 打怪队={(string.IsNullOrWhiteSpace(pref.CombatPartyName) ? "未设" : pref.CombatPartyName)} · 采集队={(string.IsNullOrWhiteSpace(pref.GatherPartyName) ? "未设" : pref.GatherPartyName)}");
+        Notify($"已保存账号【{label}】的 6 场景队伍与草神路线配置。");
     }
 
     [RelayCommand]

@@ -97,6 +97,9 @@ public sealed partial class BgiLogStreamReader
     [GeneratedRegex(@"\[HUD_SCHEDULER\]\s+BAG_SYNC\s+ITEM=""([^""]+)""\s+BEFORE=(\d+)\s+AFTER=(\d+)\s+GAINED=(\d+)", RegexOptions.Compiled)]
     private static partial Regex SchedulerBagSyncRegex();
 
+    [GeneratedRegex(@"\[HUD_SCHEDULER\]\s+TASK_REWARDS\s+KIND=""([^""]*)""\s+GROUP=""([^""]*)""\s+DATA=(\{.+\})", RegexOptions.Compiled)]
+    private static partial Regex SchedulerTaskRewardsRegex();
+
     [GeneratedRegex(@"\[HUD_SCHEDULER\]\s+PARTY_SWITCHED\s+NAME=""([^""]+)""\s+OK=([01])", RegexOptions.Compiled)]
     private static partial Regex SchedulerPartySwitchedRegex();
 
@@ -835,6 +838,30 @@ public sealed partial class BgiLogStreamReader
             _consecutiveFocusMismatch = 0;
             _focusBlocker = string.Empty;
             _lastActivityTime = _lastParsedTime;
+            return;
+        }
+
+        // V9 秘境 / 地脉 / 首领掉落回执统一入账（与大世界拾取共同汇入本次与本号今日账本）
+        var rewM = SchedulerTaskRewardsRegex().Match(line);
+        if (rewM.Success)
+        {
+            string jsonData = rewM.Groups[3].Value.Trim();
+            try
+            {
+                using var doc = JsonDocument.Parse(jsonData);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in doc.RootElement.EnumerateObject())
+                    {
+                        if (!string.IsNullOrWhiteSpace(prop.Name) && prop.Value.TryGetInt32(out int cnt) && cnt > 0)
+                        {
+                            _pickups.Add(new PickupEvent(lineIndex, prop.Name.Trim(), _lastParsedTime, IsChest: false, Count: cnt, IsBagSync: false));
+                        }
+                    }
+                }
+                _lastActivityTime = _lastParsedTime;
+            }
+            catch { }
             return;
         }
 

@@ -198,6 +198,61 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
         catch { return false; }
     }
 
+    public async Task<bool> SendProactiveImageAlertAsync(string content, byte[]? jpegBytes)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(content)) return false;
+        if (jpegBytes == null || jpegBytes.Length == 0)
+            return await SendProactiveMessageAsync(content).ConfigureAwait(false);
+
+        var creds = _creds ?? LoadCredentialsFromBgiConfig(_bgiRootResolver());
+        if (creds == null) return false;
+
+        try
+        {
+            string? token = await GetAccessTokenAsync(creds, CancellationToken.None).ConfigureAwait(false);
+            if (string.IsNullOrEmpty(token)) return false;
+
+            string? reuseMsgId = null;
+            string? reuseEventId = null;
+            int imgSeq, txtSeq;
+            lock (_replyCtxLock)
+            {
+                if (!string.IsNullOrEmpty(_lastOwnerC2cMsgId) && (DateTime.UtcNow - _lastOwnerC2cUtc) < TimeSpan.FromMinutes(4.5))
+                {
+                    reuseMsgId = _lastOwnerC2cMsgId;
+                    reuseEventId = _lastOwnerC2cEventId;
+                    imgSeq = ++_lastOwnerC2cSeq;
+                    txtSeq = ++_lastOwnerC2cSeq;
+                }
+                else
+                {
+                    imgSeq = Interlocked.Increment(ref _proactiveSeq);
+                    txtSeq = Interlocked.Increment(ref _proactiveSeq);
+                    if (txtSeq > 100000) Interlocked.Exchange(ref _proactiveSeq, 1);
+                }
+            }
+
+            // 先发诊断文字，再随附当前现场游戏截图（单步失败绝不影响另一半送达）
+            bool textOk = await PostTextMessageAsync(true, creds.OpenId, token, content, reuseMsgId, reuseEventId, txtSeq, null, CancellationToken.None).ConfigureAwait(false);
+            if (!textOk && !string.IsNullOrEmpty(reuseMsgId))
+            {
+                int fbSeq = Interlocked.Increment(ref _proactiveSeq);
+                textOk = await PostTextMessageAsync(true, creds.OpenId, token, content, null, null, fbSeq, null, CancellationToken.None).ConfigureAwait(false);
+            }
+            var (imgOk, _) = await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, reuseMsgId, reuseEventId, imgSeq, CancellationToken.None).ConfigureAwait(false);
+            if (!imgOk && !string.IsNullOrEmpty(reuseMsgId))
+            {
+                int fbImgSeq = Interlocked.Increment(ref _proactiveSeq);
+                await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, null, null, fbImgSeq, CancellationToken.None).ConfigureAwait(false);
+            }
+            return textOk;
+        }
+        catch
+        {
+            return await SendProactiveMessageAsync(content).ConfigureAwait(false);
+        }
+    }
+
     public async Task<(bool Ok, string Message)> SyncRemoteMenusAsync(int? groupMenuPage = null, bool force = false, CancellationToken ct = default)
     {
         if (_disposed) return (false, "QQ 服务已释放。");
@@ -217,7 +272,7 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
             }
 
             string[] groupNames = _catalog.GetUnifiedTargets(_bgiRootResolver())
-                .Where(t => !t.IsCatalogEntry)
+                .Where(t => t.IsUserScriptGroup)
                 .Select(t => t.GroupName)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -597,17 +652,17 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
                         new { type = "send_message", name = "停止任务", send_message = "停止" }
                     }},
                     new { type = "menu", name = "⚔刷图与配队", sub_menu_items = new object[] {
+                        new { type = "send_message", name = "今日秘境日历", send_message = "今日秘境" },
                         new { type = "send_message", name = "一键一条龙", send_message = "一条龙" },
-                        new { type = "send_message", name = "自动秘境", send_message = "自动秘境" },
-                        new { type = "send_message", name = "查配队/草神", send_message = "查配队" },
-                        new { type = "send_message", name = "战斗方案", send_message = "战斗方案" },
-                        new { type = "send_message", name = "冷却与体检", send_message = "冷却" }
+                        new { type = "send_message", name = "地脉摩拉花", send_message = "刷 摩拉花" },
+                        new { type = "send_message", name = "领历练点奖励", send_message = "领历练点" },
+                        new { type = "send_message", name = "查 6 场景配队", send_message = "查配队" }
                     }},
-                    new { type = "menu", name = "👤多号与电源", sub_menu_items = new object[] {
+                    new { type = "menu", name = "👤多号与巡航", sub_menu_items = new object[] {
+                        new { type = "send_message", name = "全号清日常", send_message = "全号清日常" },
                         new { type = "send_message", name = "自动换号", send_message = "换号" },
                         new { type = "send_message", name = "空号待命", send_message = "空号待命" },
                         new { type = "send_message", name = "换回原号", send_message = "换回我的号" },
-                        new { type = "send_message", name = "账号列表", send_message = "账号" },
                         new { type = "send_message", name = "刷完自动关机", send_message = "刷完关机" }
                     }},
                     new { type = "menu", name = "📂配置组", sub_menu_items = grpItems }

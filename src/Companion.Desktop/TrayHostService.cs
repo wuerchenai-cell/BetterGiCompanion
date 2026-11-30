@@ -1,12 +1,11 @@
 using System;
 using System.Drawing;
-using System.Windows;
+using System.Reflection;
 
 namespace Companion.Desktop;
 
 /// <summary>
-/// 系统托盘常驻管理器：
-/// 即使极简浮窗和主控台同时隐藏/关闭，也能从系统托盘一键呼出主控台、显示浮窗、暂停挂机或安全退出。
+/// 系统托盘常驻管理器：优先加载内嵌高清应用图标，提供规范简洁的右键控制菜单。
 /// </summary>
 public sealed class TrayHostService : IDisposable
 {
@@ -23,33 +22,47 @@ public sealed class TrayHostService : IDisposable
         Action exitAppAction)
     {
         var menu = new System.Windows.Forms.ContextMenuStrip();
-        menu.Items.Add("打开紧凑型 Studio 主控台", null, (_, _) => RunOnUi(openStudioAction));
-        menu.Items.Add("显示 / 隐藏伴随浮窗 (Alt+~)", null, (_, _) => RunOnUi(toggleMiniHudAction));
-        menu.Items.Add("复位浮窗到左下角安全区", null, (_, _) => RunOnUi(resetHudPositionAction));
+        menu.Items.Add("打开主控台", null, (_, _) => RunOnUi(openStudioAction));
+        menu.Items.Add("显示 / 隐藏浮窗 (Alt+~)", null, (_, _) => RunOnUi(toggleMiniHudAction));
+        menu.Items.Add("重置浮窗位置", null, (_, _) => RunOnUi(resetHudPositionAction));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("暂停 / 继续挂机 (F9)", null, (_, _) => RunOnUi(togglePauseAction));
-        menu.Items.Add("快捷免密换号", null, (_, _) => RunOnUi(quickSwitchAccountAction));
+        menu.Items.Add("暂停 / 继续任务 (F9)", null, (_, _) => RunOnUi(togglePauseAction));
+        menu.Items.Add("切换账号", null, (_, _) => RunOnUi(quickSwitchAccountAction));
         menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-        menu.Items.Add("安全退出 BetterGI Companion", null, (_, _) => RunOnUi(exitAppAction));
+        menu.Items.Add("退出 BetterGI Companion", null, (_, _) => RunOnUi(exitAppAction));
 
-        Icon? appIcon = null;
-        try
-        {
-            string? exe = Environment.ProcessPath;
-            if (!string.IsNullOrEmpty(exe)) appIcon = Icon.ExtractAssociatedIcon(exe);
-        }
-        catch { }
-
-        // Bug-19 修复：绝不把共享的 SystemIcons.Application 直接交给 NotifyIcon 释放，失败时 Clone 独立副本！
-        _ownedIcon = appIcon ?? (Icon)SystemIcons.Application.Clone();
+        _ownedIcon = LoadApplicationIcon();
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
             Icon = _ownedIcon,
-            Text = "BetterGI Companion Studio V2.0",
+            Text = "BetterGI Companion",
             Visible = true,
             ContextMenuStrip = menu
         };
         _notifyIcon.DoubleClick += (_, _) => RunOnUi(openStudioAction);
+    }
+
+    private static Icon LoadApplicationIcon()
+    {
+        try
+        {
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Companion.Desktop.Assets.app.ico");
+            if (stream != null) return new Icon(stream);
+        }
+        catch { }
+
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exe))
+            {
+                var extracted = Icon.ExtractAssociatedIcon(exe);
+                if (extracted != null) return extracted;
+            }
+        }
+        catch { }
+
+        return (Icon)SystemIcons.Application.Clone();
     }
 
     public void UpdateTooltip(string text)

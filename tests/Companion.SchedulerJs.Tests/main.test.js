@@ -89,7 +89,7 @@ async function runAllTests() {
     let passed = 0;
 
     // 1. 引擎版本与纯辅助函数校验
-    assert.strictEqual(engine.ENGINE_VERSION, 8, "ENGINE_VERSION 必须为 8");
+    assert.strictEqual(engine.ENGINE_VERSION, 9, "ENGINE_VERSION 必须为 9");
     assert.strictEqual(engine.isCancelError(new Error("TaskCanceledException")), true);
     assert.strictEqual(engine.isCancelError(new Error("等待原神窗口获取焦点超时")), false);
     assert.strictEqual(engine.isCancelError(new Error("nonstop network warning")), false, "Bug-30: 普通 stop 字样不应误判为 F10 取消");
@@ -601,6 +601,65 @@ async function runAllTests() {
         assert.ok(mockClean.logs.some(l => l.includes('[HUD_SCHEDULER] PARTY_SWITCHED NAME="妮露绽放队" OK=1')));
         passed++;
         console.log("  [PASS] 15. 换队首尾标点清洗与 OCR 容错正则自动重试成功");
+    }
+
+    // 16. V9 全能力引擎：参数化秘境(防烧脆弱树脂+掉落回执) / 地脉花(好感队) / 首领BOSS / 领取历练点 + 低版本优雅降级
+    {
+        assert.strictEqual(engine.ENGINE_VERSION, 9, "引擎版本必须为 V9");
+        let capturedDomainParam = null;
+        let capturedLeyParam = null;
+        let capturedBossParam = null;
+        let claimedDaily = 0;
+
+        const mockV9 = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    { groupName: "虹灵的净土", taskKind: "auto_domain", domainName: "虹灵的净土", roundCount: 4, partyName: "雷九万班", allowFragileResin: false },
+                    { groupName: "地脉·藏金之花", taskKind: "auto_leyline", leyLineType: "藏金之花", leyLineCountry: "璃月", roundCount: 0, partyName: "妮露绽放队", friendshipPartyName: "好感队", allowFragileResin: false },
+                    { groupName: "水形幻人", taskKind: "auto_boss", bossName: "水形幻人", roundCount: 2, partyName: "仆人队", allowFragileResin: false },
+                    { groupName: "领取历练点奖励", taskKind: "claim_daily" }
+                ]
+            })
+        });
+        mockV9.host.createAutoDomainParam = (n) => ({ RoundNum: n, UseFragileResin: true });
+        mockV9.host.createAutoLeyLineParam = (c, country, t) => ({ count: c, country, leyLineType: t, useFragileResin: true });
+        mockV9.host.createAutoBossParam = () => ({ useFragileResin: true });
+        mockV9.host.dispatcherApi.runAutoDomainTask = async (p) => { capturedDomainParam = p; return { "黑曜秘典之羽": 2 }; };
+        mockV9.host.dispatcherApi.runAutoLeyLineOutcropTask = async (p) => { capturedLeyParam = p; return { "摩拉": 60000 }; };
+        mockV9.host.dispatcherApi.runAutoBossTask = async (p) => { capturedBossParam = p; return { "未能达成超越之水": 3 }; };
+        mockV9.host.genshinApi.claimEncounterPointsRewards = async () => { claimedDaily++; };
+
+        await engine.runSchedulerEngine(mockV9.host);
+        assert.strictEqual(capturedDomainParam.DomainName, "虹灵的净土");
+        assert.strictEqual(capturedDomainParam.PartyName, "雷九万班");
+        assert.strictEqual(capturedDomainParam.UseFragileResin, false, "秘境必须严守脆弱树脂保护红线");
+        assert.strictEqual(capturedLeyParam.country, "璃月");
+        assert.strictEqual(capturedLeyParam.friendshipTeam, "好感队");
+        assert.strictEqual(capturedLeyParam.isResinExhaustionMode, true, "roundCount=0 应开启清体力模式");
+        assert.strictEqual(capturedLeyParam.useFragileResin, false, "地脉必须严守脆弱树脂保护红线");
+        assert.strictEqual(capturedBossParam.bossName, "水形幻人");
+        assert.strictEqual(capturedBossParam.runCount, 2);
+        assert.strictEqual(claimedDaily, 1, "应调用 claimEncounterPointsRewards");
+        assert.ok(mockV9.logs.some(l => l.includes('[HUD_SCHEDULER] TASK_REWARDS KIND="domain"') && l.includes('"黑曜秘典之羽":2')), "必须输出秘境掉落回执");
+        assert.ok(mockV9.logs.some(l => l.includes('[HUD_SCHEDULER] TASK_REWARDS KIND="boss"') && l.includes('"未能达成超越之水":3')), "必须输出首领掉落回执");
+
+        // 低版本 BetterGI 无 createAutoDomainParam 时必须优雅降级至 SoloTask("AutoDomain") 不崩溃！
+        let fallbackSolo = "";
+        const mockLegacy = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{ groupName: "虹灵的净土", taskKind: "auto_domain", domainName: "虹灵的净土", roundCount: 2 }]
+            })
+        }, {
+            onSoloTask: (t) => { fallbackSolo = t.name; return { ok: true }; }
+        });
+        await engine.runSchedulerEngine(mockLegacy.host);
+        assert.strictEqual(fallbackSolo, "AutoDomain", "低版本 BGI 必须优雅降级至原生 AutoDomain");
+        passed++;
+        console.log("  [PASS] 16. V9 参数化秘境/地脉/首领/历练点 + 脆弱树脂红线 + 掉落回执 + 低版本优雅降级全通过");
     }
 
     console.log(`\n🎉 Node.js 调度引擎测试全部通过：${passed}/${passed} PASS`);

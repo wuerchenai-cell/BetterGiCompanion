@@ -139,12 +139,40 @@ public partial class App : System.Windows.Application
             Dispatcher.BeginInvoke(() => shellVm.UpdatePowerCountdown(act, sec));
         };
 
-        _monitor.AlertMessageGenerated += alert =>
+        _monitor.AlertMessageWithPhotoRequested += (alert, attachPhoto) =>
         {
             Dispatcher.BeginInvoke(() => miniVm.ShowToast(alert.Split('\n')[0]));
             if (settingsStore.Current.EnableQqRemoteControl && settingsStore.Current.QqProactiveAlertEnabled)
             {
-                _ = _qqBot.SendProactiveMessageAsync(alert);
+                if (attachPhoto)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        byte[]? jpeg = null;
+                        try
+                        {
+                            IntPtr hwnd = IntPtr.Zero;
+                            Dispatcher.Invoke(() => hwnd = _miniHud != null ? new System.Windows.Interop.WindowInteropHelper(_miniHud).Handle : IntPtr.Zero);
+                            var (bytes, _) = await driver.CaptureScreenshotAsync(hwnd).ConfigureAwait(false);
+                            jpeg = bytes;
+                        }
+                        catch { }
+                        await _qqBot.SendProactiveImageAlertAsync(alert, jpeg).ConfigureAwait(false);
+                    });
+                }
+                else
+                {
+                    _ = _qqBot.SendProactiveMessageAsync(alert);
+                }
+            }
+        };
+
+        orchestrator.ProactiveNotificationRequested += note =>
+        {
+            Dispatcher.BeginInvoke(() => miniVm.ShowToast(note.Split('\n')[0], 6));
+            if (settingsStore.Current.EnableQqRemoteControl && settingsStore.Current.QqProactiveAlertEnabled)
+            {
+                _ = _qqBot.SendProactiveMessageAsync(note);
             }
         };
 
@@ -164,7 +192,7 @@ public partial class App : System.Windows.Application
             OpenStudioWindow(null);
         }
 
-        // 9. 开源版后台静默检查最新版本（延迟 2.5 秒不抢启动资源，有更新时温和提醒并引导前往下载页）
+        // 9. 开源版启动自动检查最新版本 + 长期挂机每 6 小时后台静默复查（绝不上传任何隐私数据）
         if (settingsStore.Current.AutoCheckUpdateOnStartup)
         {
             _ = Task.Run(async () =>
@@ -172,16 +200,22 @@ public partial class App : System.Windows.Application
                 try
                 {
                     await Task.Delay(2500).ConfigureAwait(false);
-                    if (_isShuttingDown) return;
-                    var upd = await shellVm.CheckForUpdatesAsync(silentIfUpToDate: true).ConfigureAwait(false);
-                    if (upd.HasUpdate)
+                    while (!_isShuttingDown)
                     {
-                        logger.Info("Update", $"检测到新版本 v{upd.LatestVersion} (当前 v{upd.CurrentVersion})");
-                        _ = Dispatcher.BeginInvoke(() =>
+                        if (settingsStore.Current.AutoCheckUpdateOnStartup)
                         {
-                            miniVm.ApplyUpdateCheckResult(upd);
-                            miniVm.ShowToast($"发现新版本 v{upd.LatestVersion}！点浮窗「有新版」按钮可直接前往下载更新", 8);
-                        });
+                            var upd = await shellVm.CheckForUpdatesAsync(silentIfUpToDate: true).ConfigureAwait(false);
+                            if (upd.HasUpdate)
+                            {
+                                logger.Info("Update", $"检测到新版本 v{upd.LatestVersion} (当前 v{upd.CurrentVersion})");
+                                _ = Dispatcher.BeginInvoke(() =>
+                                {
+                                    miniVm.ApplyUpdateCheckResult(upd);
+                                    miniVm.ShowToast($"发现新版本 v{upd.LatestVersion}，点击浮窗「有新版」可前往下载升级", 8);
+                                });
+                            }
+                        }
+                        await Task.Delay(TimeSpan.FromHours(6)).ConfigureAwait(false);
                     }
                 }
                 catch { }

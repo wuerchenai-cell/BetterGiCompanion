@@ -325,4 +325,113 @@ public sealed class CoreDomainTests
 
         Assert.Equal("一点红", SlotExtractor.SanitizePartyName("，一点红！"));
     }
+
+    [Fact]
+    public void SmartQqNlu_MultiTargets_DirectCharBuild_Browse_AndAutoReport()
+    {
+        // 1. 「指令集」「口令」「用法」均命中菜单
+        foreach (string w in new[] { "指令集", "口令", "用法", "命令" })
+            Assert.Equal(IntentKind.Menu, IntentPipeline.Parse(w, TestAliases).Primary.Kind);
+
+        // 2. 一句多目标连刷（含独立限时/限量）
+        var multi = IntentPipeline.Parse("先刷 水晶块 30分钟，再刷 植绒草 50个", TestAliases);
+        Assert.Equal(IntentKind.FarmStart, multi.Primary.Kind);
+        Assert.Equal(2, multi.Slots.MultiFarmTargets.Count);
+        Assert.Equal("水晶块", multi.Slots.MultiFarmTargets[0].TargetQuery);
+        Assert.Equal(30, multi.Slots.MultiFarmTargets[0].DurationMinutes);
+        Assert.Equal("植绒草", multi.Slots.MultiFarmTargets[1].TargetQuery);
+        Assert.Equal(50, multi.Slots.MultiFarmTargets[1].TargetCount);
+
+        var andMulti = IntentPipeline.Parse("刷 慕风蘑菇 和 风车菊", TestAliases);
+        Assert.Equal(IntentKind.FarmStart, andMulti.Primary.Kind);
+        Assert.Equal(2, andMulti.Slots.MultiFarmTargets.Count);
+        Assert.Equal("慕风蘑菇", andMulti.Slots.MultiFarmTargets[0].TargetQuery);
+        Assert.Equal("风车菊", andMulti.Slots.MultiFarmTargets[1].TargetQuery);
+
+        // 3. 「直接养 阿罗夏」一步直达标志
+        var directBuild = IntentPipeline.Parse("直接养 阿罗夏", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, directBuild.Primary.Kind);
+        Assert.Equal("阿罗夏", directBuild.Slots.FarmTargetQuery);
+        Assert.True(directBuild.Slots.AutoExecuteCharacterBuild);
+
+        // 4. 浏览目录与定时播报
+        var browse = IntentPipeline.Parse("列出 特产", TestAliases);
+        Assert.Equal(IntentKind.BrowseCatalog, browse.Primary.Kind);
+        Assert.Equal("特产", browse.Slots.FarmTargetQuery);
+
+        var repOn = IntentPipeline.Parse("每25分钟汇报", TestAliases);
+        Assert.Equal(IntentKind.SetAutoReport, repOn.Primary.Kind);
+        Assert.Equal(25, repOn.Slots.AutoReportIntervalMinutes);
+
+        var repOff = IntentPipeline.Parse("关闭定时汇报", TestAliases);
+        Assert.Equal(IntentKind.SetAutoReport, repOff.Primary.Kind);
+        Assert.Equal(0, repOff.Slots.AutoReportIntervalMinutes);
+    }
+
+    [Fact]
+    public void V3_KnowledgeGraph_FuzzyMatcher_SixScenarioParties_AndNewIntents()
+    {
+        // 1. 混合中文模糊纠错（同音 + 编辑距离 + Bigram）
+        Assert.True(Companion.Core.Knowledge.ChineseFuzzyMatcher.ComputeSimilarity("红林净土", "虹灵的净土") >= 0.65);
+        Assert.True(Companion.Core.Knowledge.ChineseFuzzyMatcher.ComputeSimilarity("木峰磨姑", "慕风蘑菇") >= 0.70);
+
+        // 2. 原神领域知识图谱：圣遗物俗称 + 天赋书星期轮换日历（含凌晨 4 点换日）+ 首领 + 地脉
+        var (arlecDomain, _, _, _) = Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveDomain("仆人圣遗物");
+        Assert.NotNull(arlecDomain);
+        Assert.Equal("褪色的剧场", arlecDomain!.DomainName);
+
+        var (monDomain, _, monOpen, _) = Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveDomain("公平", new DateTime(2026, 11, 30, 12, 0, 0)); // 周一中午
+        Assert.NotNull(monDomain);
+        Assert.True(monOpen);
+
+        var (_, _, tueOpen, _) = Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveDomain("公平", new DateTime(2026, 12, 1, 12, 0, 0)); // 周二中午
+        Assert.False(tueOpen);
+
+        var (_, sunIdx, sunOpen, _) = Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveDomain("公平", new DateTime(2026, 12, 6, 12, 0, 0)); // 周日中午
+        Assert.True(sunOpen);
+        Assert.Equal(1, sunIdx);
+
+        Assert.Equal("水形幻人", Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveBoss("水形幻人")?.BossName);
+        Assert.Equal("藏金之花", Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveLeyLine("摩拉花")?.LeyLineType);
+        Assert.Equal("启示之花", Companion.Core.Knowledge.GenshinKnowledgeGraph.ResolveLeyLine("经验花")?.LeyLineType);
+
+        // 3. 分账号 6 场景队伍优雅继承链（秘境留空继承战斗队，首领留空继承秘境/战斗队，地脉自动带好感队）
+        var pref = new Companion.Core.Contracts.AccountFarmPreference
+        {
+            MiningPartyName = "钟离挖矿队",
+            CombatPartyName = "妮露绽放队",
+            GatherPartyName = "草神采集队",
+            DomainPartyName = "雷九万班",
+            FriendshipPartyName = "好感蹭经验队"
+        };
+        var plan = new FarmPlan
+        {
+            Stages = new()
+            {
+                new FarmStage { TaskKind = FarmTaskKinds.AutoDomain, GroupName = "虹灵的净土", DomainName = "虹灵的净土" },
+                new FarmStage { TaskKind = FarmTaskKinds.AutoBoss, GroupName = "水形幻人", BossName = "水形幻人" },
+                new FarmStage { TaskKind = FarmTaskKinds.AutoLeyLine, GroupName = "地脉·摩拉", LeyLineType = "藏金之花" }
+            }
+        };
+        StagePartyResolver.ApplyDefaultParties(plan, pref);
+        Assert.Equal("雷九万班", plan.Stages[0].PartyName);
+        Assert.Equal("雷九万班", plan.Stages[1].PartyName); // BossPartyName 留空自动继承 DomainPartyName
+        Assert.Equal("妮露绽放队", plan.Stages[2].PartyName);
+        Assert.Equal("好感蹭经验队", plan.Stages[2].FriendshipPartyName);
+
+        // 4. v3.0.0 新指令解析（次数/把数、今日秘境、历练点、幽境危战、全号巡航叠加关机）
+        var domCmd = IntentPipeline.Parse("打 4 把 虹灵的净土", TestAliases);
+        Assert.Equal(IntentKind.FarmStart, domCmd.Primary.Kind);
+        Assert.Equal(4, domCmd.Slots.TargetCount);
+        Assert.Equal("虹灵的净土", domCmd.Slots.FarmTargetQuery);
+
+        Assert.Equal(IntentKind.QueryTodayDomains, IntentPipeline.Parse("今日秘境", TestAliases).Primary.Kind);
+        Assert.Equal(IntentKind.ClaimDailyRewards, IntentPipeline.Parse("领历练点", TestAliases).Primary.Kind);
+        Assert.Equal(IntentKind.RunAutoStygian, IntentPipeline.Parse("打幽境危战", TestAliases).Primary.Kind);
+        Assert.Equal(IntentKind.CancelMultiAccountAutopilot, IntentPipeline.Parse("取消巡航", TestAliases).Primary.Kind);
+
+        var apCmd = IntentPipeline.Parse("全号清日常完后关机", TestAliases);
+        Assert.Equal(IntentKind.StartMultiAccountAutopilot, apCmd.Primary.Kind);
+        Assert.Equal(PostCompletionPowerAction.Shutdown, apCmd.Slots.PostPowerAction);
+    }
 }

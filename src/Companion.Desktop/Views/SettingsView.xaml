@@ -6,52 +6,40 @@
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
     </UserControl.Resources>
 
-    <!-- DataContext 为 ShellViewModel，统一整合「一键环境检查」+「常用偏好设置」+「折叠排查工具」 -->
     <ScrollViewer Style="{StaticResource AnimatedPageContainer}">
-        <StackPanel MaxWidth="780" HorizontalAlignment="Left">
-            <TextBlock Text="检查与设置" Style="{StaticResource StudioPageTitleText}" />
-            <TextBlock Text="平时不用折腾，遇到问题点一下「一键检查并自动修复」即可" Style="{StaticResource StudioPageSubtitleText}" Margin="0,3,0,14" />
+        <StackPanel MaxWidth="820" HorizontalAlignment="Left">
+            <TextBlock Text="系统设置" Style="{StaticResource StudioPageTitleText}" />
+            <TextBlock Text="环境状态检测、软件常规选项、版本检查与日志维护" Style="{StaticResource StudioPageSubtitleText}" Margin="0,3,0,14" />
 
-            <!-- 操作反馈条（同时兼容体检与设置页提示） -->
             <Border Visibility="{Binding Diagnostics.HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"
-                    CornerRadius="9" Padding="13,9" Margin="0,0,0,10">
-                <TextBlock Text="{Binding Diagnostics.FeedbackMessage}" Foreground="#E0F2FE" FontSize="12" TextWrapping="Wrap" />
+                    Background="#1B2434" BorderBrush="#2E4266" BorderThickness="1"
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,10">
+                <TextBlock Text="{Binding Diagnostics.FeedbackMessage}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
             <Border Visibility="{Binding Settings.HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#2234D399" BorderBrush="#5534D399" BorderThickness="1"
-                    CornerRadius="9" Padding="13,9" Margin="0,0,0,10">
+                    Background="#182722" BorderBrush="#295240" BorderThickness="1"
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,10">
                 <TextBlock Text="{Binding Settings.FeedbackMessage}" Foreground="#D1FAE5" FontSize="12" TextWrapping="Wrap" />
             </Border>
 
-            <!-- 1. 一键检查与自动修复 -->
+            <!-- 1. 环境状态检测 -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,10">
-                        <StackPanel>
-                            <StackPanel Orientation="Horizontal">
-                                <ui:SymbolIcon Symbol="Pulse20" FontSize="15" Foreground="#34D399" Margin="0,0,6,0" />
-                                <TextBlock Text="环境一键自检" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                            </StackPanel>
-                            <TextBlock Text="{Binding Diagnostics.HealthHeadline}" Foreground="#94A3B8" FontSize="11.5" Margin="0,3,0,0" />
-                        </StackPanel>
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                             <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="12,6" Command="{Binding Diagnostics.OneClickAutoFixCommand}">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Wrench20" FontSize="13.5" Margin="0,0,5,0" />
-                                    <TextBlock Text="一键检查并自动修复" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                </StackPanel>
+                                <TextBlock Text="一键修复" FontSize="12" FontWeight="SemiBold" />
                             </ui:Button>
-                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding Diagnostics.SyncOfficialScriptsCommand}"
-                                       ToolTip="通过国内高速官方源自动下载并装齐 5000+ 地图采集路线、战斗策略与实用脚本">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="ArrowDownload20" FontSize="13.5" Foreground="#38BDF8" Margin="0,0,5,0" />
-                                    <TextBlock Text="{Binding Diagnostics.SyncScriptsBtnText}" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding Diagnostics.SyncOfficialScriptsCommand}">
+                                <TextBlock Text="{Binding Diagnostics.SyncScriptsBtnText}" FontSize="12" />
                             </ui:Button>
                             <ui:Button Appearance="Secondary" Padding="10,6" Command="{Binding Diagnostics.RunHealthCheckCommand}">
-                                <TextBlock Text="重新检查" FontSize="12" />
+                                <TextBlock Text="重新检测" FontSize="12" />
                             </ui:Button>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="运行环境检测" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
+                            <TextBlock Text="{Binding Diagnostics.HealthHeadline}" Foreground="#9AA3B2" FontSize="11.5" Margin="0,3,0,0" />
                         </StackPanel>
                     </DockPanel>
 
@@ -60,13 +48,14 @@
                             <DataTemplate>
                                 <Border Style="{StaticResource StudioSubCardBorder}" Padding="10,7" Margin="0,0,0,6">
                                     <DockPanel>
-                                        <Border DockPanel.Dock="Right" Background="#101520" CornerRadius="6" Padding="8,2" VerticalAlignment="Center" Margin="8,0,0,0">
-                                            <TextBlock Text="{Binding Severity}" Foreground="#EBC56E" FontSize="10.5" FontWeight="SemiBold" />
+                                        <Border DockPanel.Dock="Right" Background="#14171D" BorderBrush="#2B303B" BorderThickness="1"
+                                                CornerRadius="5" Padding="8,2" VerticalAlignment="Center" Margin="8,0,0,0">
+                                            <TextBlock Text="{Binding Severity}" Foreground="#CBD5E1" FontSize="10.5" FontWeight="SemiBold" />
                                         </Border>
                                         <StackPanel>
-                                            <TextBlock Text="{Binding Title}" Foreground="#F8FAFC" FontSize="12" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding Detail}" Foreground="#94A3B8" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Recommendation}" Foreground="#38BDF8" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Title}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding Detail}" Foreground="#9AA3B2" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Recommendation}" Foreground="#60A5FA" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </DockPanel>
                                 </Border>
@@ -76,15 +65,12 @@
                 </StackPanel>
             </Border>
 
-            <!-- 2. 常用偏好设置 -->
+            <!-- 2. 常规设置与版本更新 -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <ui:SymbolIcon Symbol="Settings20" FontSize="15" Foreground="#EBC56E" Margin="0,0,6,0" />
-                        <TextBlock Text="常用偏好设置" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                    </StackPanel>
+                    <TextBlock Text="常规设置" Style="{StaticResource StudioSectionTitleText}" />
 
-                    <TextBlock Text="BetterGI 安装文件夹（通常会自动找好，不用改）" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,6" />
+                    <TextBlock Text="BetterGI 安装目录" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,5" />
                     <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -95,42 +81,42 @@
                         </Grid.ColumnDefinitions>
                         <ui:TextBox Grid.Column="0" Text="{Binding Settings.BgiRootPath, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:Button Grid.Column="2" Appearance="Secondary" Padding="11,6" Command="{Binding Settings.BrowseBgiRootCommand}">
-                            <TextBlock Text="手动选择..." FontSize="12" />
+                            <TextBlock Text="浏览..." FontSize="12" />
                         </ui:Button>
                         <ui:Button Grid.Column="4" Appearance="Secondary" Padding="11,6" Command="{Binding Settings.AutoDetectBgiRootCommand}">
-                            <TextBlock Text="自动查找" FontSize="12" />
+                            <TextBlock Text="自动定位" FontSize="12" />
                         </ui:Button>
                     </Grid>
 
-                    <TextBlock Text="小浮窗习惯（点亮表示开启）" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,8" />
+                    <TextBlock Text="浮窗与运行选项" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,8" />
                     <WrapPanel Margin="0,0,0,12">
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="打开助手时顺便打开主控台" IsChecked="{Binding Settings.OpenStudioOnStartup}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="小窗跟着游戏窗口走" IsChecked="{Binding Settings.AttachToTarget}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="只贴在游戏画面上" IsChecked="{Binding Settings.OnlyLockGameWindow}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="游戏最小化时缩成角落小球" IsChecked="{Binding Settings.PinWhenMinimized}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="关掉 BetterGI 时自动退出助手" IsChecked="{Binding Settings.AutoExitWithBgi}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="按 Alt+~ 快速隐藏/显示小窗" IsChecked="{Binding Settings.EnableGlobalToggleHotkey}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="开助手时自动帮我打开 BetterGI" IsChecked="{Binding Settings.AutoLaunchBgiOnStart}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="特产刚刷完时提醒防白跑" IsChecked="{Binding Settings.EnableCooldownGuard}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="草神扫码自动按背包差值补录数量" IsChecked="{Binding Settings.EnableNahidaBagSync}" Margin="0,0,8,8" />
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启动时自动检查新版本" IsChecked="{Binding Settings.AutoCheckUpdateOnStartup}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启动时打开主控台" IsChecked="{Binding Settings.OpenStudioOnStartup}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="浮窗跟随目标窗口" IsChecked="{Binding Settings.AttachToTarget}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="仅附着游戏与分身画面" IsChecked="{Binding Settings.OnlyLockGameWindow}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="最小化时收缩为悬浮球" IsChecked="{Binding Settings.PinWhenMinimized}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="随 BetterGI 退出" IsChecked="{Binding Settings.AutoExitWithBgi}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="全局热键 Alt+~ 显隐浮窗" IsChecked="{Binding Settings.EnableGlobalToggleHotkey}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启动时自动拉起 BetterGI" IsChecked="{Binding Settings.AutoLaunchBgiOnStart}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启用特产/矿石冷却防空跑" IsChecked="{Binding Settings.EnableCooldownGuard}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启用纳西妲扫码背包差值校准" IsChecked="{Binding Settings.EnableNahidaBagSync}" Margin="0,0,8,8" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="启动及挂机期间自动检查更新" IsChecked="{Binding Settings.AutoCheckUpdateOnStartup}" Margin="0,0,8,8" />
                     </WrapPanel>
 
-                    <Border Style="{StaticResource StudioSubCardBorder}" Padding="11,8" Margin="0,0,0,12">
+                    <Border Style="{StaticResource StudioSubCardBorder}" Padding="12,9" Margin="0,0,0,12">
                         <DockPanel>
                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                 <ui:Button Appearance="Secondary" Padding="10,5" Margin="0,0,6,0" Command="{Binding Settings.CheckUpdateNowCommand}">
-                                    <TextBlock Text="立即检查更新" FontSize="11.5" />
+                                    <TextBlock Text="检查更新" FontSize="11.5" />
                                 </ui:Button>
                                 <ui:Button Appearance="Primary" Padding="10,5"
                                            Visibility="{Binding Settings.HasUpdateDownload, Converter={StaticResource BoolToVis}}"
                                            Command="{Binding Settings.OpenReleaseDownloadPageCommand}">
-                                    <TextBlock Text="前往下载最新版" FontSize="11.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="下载最新版" FontSize="11.5" FontWeight="SemiBold" />
                                 </ui:Button>
                             </StackPanel>
                             <StackPanel>
-                                <TextBlock Text="{Binding Settings.CurrentVersionText, StringFormat=软件版本：{0}（开源版 · 仅只读检查公开版本，绝不上传任何隐私数据）}" Foreground="#F1F5F9" FontSize="11.5" FontWeight="SemiBold" />
-                                <TextBlock Text="{Binding Settings.UpdateStatusText}" Foreground="#94A3B8" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Settings.CurrentVersionText, StringFormat=软件版本：{0}（开源版 · 仅只读查询公开版本号）}" Foreground="#ECEFF4" FontSize="11.5" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding Settings.UpdateStatusText}" Foreground="#9AA3B2" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap" />
                             </StackPanel>
                         </DockPanel>
                     </Border>
@@ -138,20 +124,20 @@
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="12" />
+                            <ColumnDefinition Width="16" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Orientation="Horizontal">
-                            <TextBlock Text="小窗透明程度：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" Margin="0,0,8,0" />
+                            <TextBlock Text="浮窗透明度：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" Margin="0,0,8,0" />
                             <ComboBox Width="170" ItemsSource="{Binding Settings.OpacityOptions}" SelectedIndex="{Binding Settings.CapsuleOpacityLevel}" />
                         </StackPanel>
                         <StackPanel Grid.Column="2" Orientation="Horizontal">
-                            <TextBlock Text="全部刷完后：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" Margin="0,0,8,0" />
+                            <TextBlock Text="任务完成后：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="12" Margin="0,0,8,0" />
                             <ComboBox Width="210" ItemsSource="{Binding Settings.PowerActionOptions}" SelectedIndex="{Binding Settings.SelectedPowerActionIndex}" />
                         </StackPanel>
                     </Grid>
 
-                    <TextBlock Text="选填：重点盯着某一个材料刷（例如想刷够 50 个慕风蘑菇就自动停）" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,6" />
+                    <TextBlock Text="单品采集目标监控（可选）" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,5" />
                     <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="1.2*" />
@@ -160,83 +146,77 @@
                             <ColumnDefinition Width="10" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox Grid.Column="0" PlaceholderText="材料名字（留空不开启）" Text="{Binding Settings.TrackedLootName, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Column="0" PlaceholderText="材料名称（留空不启用）" Text="{Binding Settings.TrackedLootName, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:TextBox Grid.Column="2" PlaceholderText="目标数量" Text="{Binding Settings.TrackedLootTargetCount, UpdateSourceTrigger=PropertyChanged}" />
-                        <ToggleButton Grid.Column="4" Style="{StaticResource CompactToggleChip}" Content="刷够数量就自动暂停" IsChecked="{Binding Settings.PauseWhenTargetReached}" VerticalAlignment="Center" />
+                        <ToggleButton Grid.Column="4" Style="{StaticResource CompactToggleChip}" Content="达标后自动暂停" IsChecked="{Binding Settings.PauseWhenTargetReached}" VerticalAlignment="Center" />
                     </Grid>
 
-                    <ui:Button Appearance="Primary" Padding="18,8" HorizontalAlignment="Left" Command="{Binding Settings.SaveSettingsCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Save20" FontSize="13.5" Margin="0,0,6,0" />
-                            <TextBlock Text="保存设置" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        </StackPanel>
+                    <ui:Button Appearance="Primary" Padding="18,7" HorizontalAlignment="Left" Command="{Binding Settings.SaveSettingsCommand}">
+                        <TextBlock Text="保存设置" FontSize="12" FontWeight="SemiBold" />
                     </ui:Button>
                 </StackPanel>
             </Border>
 
-            <!-- 3. 默认折叠的进阶排查与日志工具（遇到问题才需要点开！） -->
-            <Border Style="{StaticResource StudioCardBorder}" Padding="10,8">
+            <!-- 3. 高级维护与运行日志 -->
+            <Border Style="{StaticResource StudioCardBorder}" Padding="12,10">
                 <Expander IsExpanded="False" Background="Transparent" BorderThickness="0">
-                <Expander.Header>
-                    <StackPanel Orientation="Horizontal">
-                        <ui:SymbolIcon Symbol="Wrench20" FontSize="14" Foreground="#94A3B8" Margin="0,0,7,0" />
-                        <TextBlock Text="进阶排查与维护工具（平时不用管，遇到故障时才点开）" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    </StackPanel>
-                </Expander.Header>
-                <StackPanel Margin="4,10,4,4">
-                    <WrapPanel Margin="0,0,0,12">
-                        <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.BindRecommendedHotkeysCommand}">
-                            <TextBlock Text="重新绑定 F9/F10 快捷键" FontSize="11.5" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.DeploySchedulerEngineCommand}">
-                            <TextBlock Text="重装自动排班脚本" FontSize="11.5" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.OptimizeFightFinishDetectCommand}">
-                            <TextBlock Text="优化打怪结束判定参数" FontSize="11.5" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.ClearBreakpointsCommand}">
-                            <TextBlock Text="清空上次断点（从头刷）" FontSize="11.5" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.ExportDiagnosticsBundleCommand}">
-                            <TextBlock Text="导出故障排查报告" FontSize="11.5" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Margin="0,0,0,6" Padding="10,5" Command="{Binding Diagnostics.OpenLogFolderCommand}">
-                            <TextBlock Text="打开日志文件夹" FontSize="11.5" />
-                        </ui:Button>
-                    </WrapPanel>
-
-                    <DockPanel Margin="0,0,0,8">
-                        <TextBlock Text="详细运行日志" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <ComboBox Width="84" ItemsSource="{Binding Diagnostics.LevelFilters}" SelectedItem="{Binding Diagnostics.SelectedLevelFilter}" Margin="0,0,6,0" />
-                            <ui:TextBox Width="180" PlaceholderText="输入关键词搜索日志" Text="{Binding Diagnostics.LogSearchText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0" />
-                            <ui:Button Appearance="Secondary" Padding="10,5" Command="{Binding Diagnostics.RefreshLogsCommand}">
-                                <TextBlock Text="刷新" FontSize="11.5" />
+                    <Expander.Header>
+                        <TextBlock Text="高级维护与诊断日志" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </Expander.Header>
+                    <StackPanel Margin="4,10,4,4">
+                        <WrapPanel Margin="0,0,0,12">
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.BindRecommendedHotkeysCommand}">
+                                <TextBlock Text="绑定 F9/F10 热键" FontSize="11.5" />
                             </ui:Button>
-                        </StackPanel>
-                    </DockPanel>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.DeploySchedulerEngineCommand}">
+                                <TextBlock Text="重装内置调度与战斗脚本" FontSize="11.5" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.OptimizeFightFinishDetectCommand}">
+                                <TextBlock Text="优化战斗结束检测参数" FontSize="11.5" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.ClearBreakpointsCommand}">
+                                <TextBlock Text="重置全部路线断点" FontSize="11.5" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="10,5" Command="{Binding Diagnostics.ExportDiagnosticsBundleCommand}">
+                                <TextBlock Text="导出脱敏诊断包" FontSize="11.5" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,0,6" Padding="10,5" Command="{Binding Diagnostics.OpenLogFolderCommand}">
+                                <TextBlock Text="打开日志目录" FontSize="11.5" />
+                            </ui:Button>
+                        </WrapPanel>
 
-                    <DataGrid ItemsSource="{Binding Diagnostics.FilteredLogs}"
-                              AutoGenerateColumns="False"
-                              IsReadOnly="True"
-                              Height="200"
-                              HeadersVisibility="Column"
-                              GridLinesVisibility="Horizontal"
-                              Background="#101520"
-                              RowBackground="#151C29"
-                              AlternatingRowBackground="#192232"
-                              Foreground="#E2E8F0"
-                              BorderBrush="#28354B">
-                        <DataGrid.Columns>
-                            <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="76" />
-                            <DataGridTextColumn Header="级别" Binding="{Binding LevelTag}" Width="56" />
-                            <DataGridTextColumn Header="模块" Binding="{Binding Category}" Width="92" />
-                            <DataGridTextColumn Header="追踪号" Binding="{Binding TraceId}" Width="70" />
-                            <DataGridTextColumn Header="详情" Binding="{Binding Message}" Width="*" />
-                        </DataGrid.Columns>
-                    </DataGrid>
-                </StackPanel>
-            </Expander>
+                        <DockPanel Margin="0,0,0,8">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="10,0,0,0">
+                                <ComboBox Width="84" ItemsSource="{Binding Diagnostics.LevelFilters}" SelectedItem="{Binding Diagnostics.SelectedLevelFilter}" Margin="0,0,6,0" />
+                                <ui:TextBox Width="180" PlaceholderText="按关键词过滤" Text="{Binding Diagnostics.LogSearchText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,6,0" />
+                                <ui:Button Appearance="Secondary" Padding="10,5" Command="{Binding Diagnostics.RefreshLogsCommand}">
+                                    <TextBlock Text="刷新" FontSize="11.5" />
+                                </ui:Button>
+                            </StackPanel>
+                            <TextBlock Text="运行审计日志" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+
+                        <DataGrid ItemsSource="{Binding Diagnostics.FilteredLogs}"
+                                  AutoGenerateColumns="False"
+                                  IsReadOnly="True"
+                                  Height="200"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  Background="#15181E"
+                                  RowBackground="#1A1E26"
+                                  AlternatingRowBackground="#1E222B"
+                                  Foreground="#E5E9F0"
+                                  BorderBrush="#2C313C">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="时间" Binding="{Binding TimeText}" Width="76" />
+                                <DataGridTextColumn Header="级别" Binding="{Binding LevelTag}" Width="56" />
+                                <DataGridTextColumn Header="模块" Binding="{Binding Category}" Width="92" />
+                                <DataGridTextColumn Header="追踪号" Binding="{Binding TraceId}" Width="70" />
+                                <DataGridTextColumn Header="详情" Binding="{Binding Message}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </StackPanel>
+                </Expander>
             </Border>
         </StackPanel>
     </ScrollViewer>

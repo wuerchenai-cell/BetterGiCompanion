@@ -9,6 +9,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
+using Companion.Core.Knowledge;
 using Companion.Core.Scheduling;
 using Companion.Infrastructure.Storage;
 
@@ -64,12 +65,6 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         ["武器经验"] = new[] { "萃凝晶", "水晶块", "紫晶块" }
     };
 
-    private static readonly Dictionary<char, char> HomophoneMap = new()
-    {
-        ['沟'] = '钩', ['勾'] = '钩', ['织'] = '植', ['紫'] = '植', ['磨'] = '蘑', ['木'] = '慕',
-        ['魄'] = '珀', ['秀'] = '绣', ['菲'] = '绯', ['赛'] = '塞', ['局'] = '菊', ['流'] = '琉', ['离'] = '璃'
-    };
-
     private readonly object _cacheLock = new();
     private string _cachedRoot = string.Empty;
     private DateTime _cachedAtUtc = DateTime.MinValue;
@@ -98,6 +93,8 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
 
             var list = new List<TargetOption>();
             list.AddRange(LoadExistingScriptGroups(bgiRoot));
+            list.AddRange(BuildKnowledgeTargets());
+            list.AddRange(ScanJsScripts(bgiRoot));
             list.AddRange(ScanAutoPathingCatalog(bgiRoot));
 
             _cachedRoot = bgiRoot;
@@ -168,16 +165,23 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
             return (null, ordered.Select(x => x.Item).ToList());
         }
 
-        // 4. 同音错别字反问建议（绝不盲跑，只给候选）
-        string qHomo = NormalizeHomophones(q);
+        // 4. 混合中文智能纠错（同音归一 + Damerau-Levenshtein + Bigram，绝不盲跑，精准反问候选）
         var typos = all
-            .Where(x =>
+            .Select(x =>
             {
-                string nH = NormalizeHomophones(x.GroupName);
-                return string.Equals(nH, qHomo, StringComparison.OrdinalIgnoreCase) || nH.Contains(qHomo, StringComparison.OrdinalIgnoreCase);
+                double best = ChineseFuzzyMatcher.ComputeSimilarity(q, x.GroupName);
+                foreach (string alias in x.SearchAliases)
+                {
+                    double aScore = ChineseFuzzyMatcher.ComputeSimilarity(q, alias);
+                    if (aScore > best) best = aScore;
+                }
+                return (Item: x, Score: best);
             })
-            .GroupBy(x => x.GroupName, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First())
+            .Where(x => x.Score >= 0.62)
+            .OrderByDescending(x => x.Score)
+            .ThenBy(x => x.Item.GroupName.Length)
+            .GroupBy(x => x.Item.GroupName, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First().Item)
             .Take(8)
             .ToList();
         return (null, typos);
@@ -187,7 +191,15 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
     {
         var all = GetUnifiedTargets(bgiRoot);
         string q = (filter ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(q) || q is "全部" or "配置组") return all.Where(x => !x.IsCatalogEntry).ToList();
+        if (string.IsNullOrEmpty(q) || q == "全部") return all.ToList();
+        if (q == "配置组" || q.Contains("原生配置组"))
+            return all.Where(x => x.Category is "配置组" or "原生配置组(含JS)").ToList();
+        if (q.Contains("秘境") || q.Contains("副本"))
+            return all.Where(x => x.Category == "秘境副本").ToList();
+        if (q.Contains("地脉") || q.Contains("首领") || q.Contains("BOSS", StringComparison.OrdinalIgnoreCase))
+            return all.Where(x => x.Category == "地脉与首领").ToList();
+        if (q.Contains("JS", StringComparison.OrdinalIgnoreCase) || q.Contains("脚本"))
+            return all.Where(x => x.Category is "JS脚本" or "原生配置组(含JS)").ToList();
         if (q.Contains("特产")) return all.Where(x => x.Category == "地方特产").ToList();
         if (q.Contains("怪") || q.Contains("魔物")) return all.Where(x => x.Category == "敌人与魔物").ToList();
         if (q.Contains("矿")) return all.Where(x => x.Category == "矿物").ToList();
@@ -414,18 +426,179 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         {
             string name = Path.GetFileNameWithoutExtension(file);
             if (string.Equals(name, "定时分段排班", StringComparison.OrdinalIgnoreCase)) continue;
+
             var routes = ReadEnabledPathingRelativePaths(bgiRoot, name);
-            if (routes.Count == 0) continue;
+            var (nonPathingCount, jsAliases) = InspectNonPathingProjects(file);
+            int totalEnabled = routes.Count + nonPathingCount;
+            if (totalEnabled == 0) continue;
+
+            // 彻底修复社区反馈：凡包含 Javascript / KeyMouse / Shell 项目的配置组绝不丢弃，
+            // 标记为 nativegroup:<name> 交由 BetterGI 原生调度器完整执行（所有 JS 与追踪一个不漏！）
+            bool hasNativeScripts = nonPathingCount > 0;
             list.Add(new TargetOption
             {
                 GroupName = name,
-                SourceKey = string.Empty,
-                Category = "配置组",
-                EnabledPathingCount = routes.Count,
-                RouteRelativePaths = routes
+                SourceKey = hasNativeScripts ? $"nativegroup:{name}" : string.Empty,
+                Category = hasNativeScripts ? "原生配置组(含JS)" : "配置组",
+                EnabledPathingCount = totalEnabled,
+                RouteRelativePaths = routes,
+                SearchAliases = jsAliases
             });
         }
         return list;
+    }
+
+    private static (int NonPathingCount, List<string> Aliases) InspectNonPathingProjects(string sgFilePath)
+    {
+        int count = 0;
+        var aliases = new List<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(sgFilePath, Encoding.UTF8));
+            if (!doc.RootElement.TryGetProperty("projects", out var projs) || projs.ValueKind != JsonValueKind.Array)
+                return (0, aliases);
+
+            foreach (var p in projs.EnumerateArray())
+            {
+                string st = p.TryGetProperty("status", out var sp) ? (sp.GetString() ?? "") : "";
+                if (!string.Equals(st, "Enabled", StringComparison.OrdinalIgnoreCase)) continue;
+                string type = p.TryGetProperty("type", out var tp) ? (tp.GetString() ?? "") : "";
+                if (string.Equals(type, "Pathing", StringComparison.OrdinalIgnoreCase)) continue;
+
+                count++;
+                string pName = p.TryGetProperty("name", out var np) ? (np.GetString() ?? "") : "";
+                string folder = p.TryGetProperty("folderName", out var fp) ? (fp.GetString() ?? "") : "";
+                if (!string.IsNullOrWhiteSpace(pName)) aliases.Add(pName);
+                if (!string.IsNullOrWhiteSpace(folder) && !string.Equals(folder, pName, StringComparison.OrdinalIgnoreCase))
+                    aliases.Add(folder);
+            }
+        }
+        catch { }
+        return (count, aliases.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+    }
+
+    /// <summary>
+    /// 扫描本机 BetterGI/User/JsScript 全部可用 JS 脚本（排除内置调度引擎目录），
+    /// 自动读取 manifest.json 的中文名称，支持直接在主控台或 QQ 调用任意 JS 脚本！
+    /// </summary>
+    private static List<TargetOption> ScanJsScripts(string bgiRoot)
+    {
+        var results = new List<TargetOption>();
+        string jsRoot = Path.Combine(bgiRoot, "User", "JsScript");
+        if (!Directory.Exists(jsRoot)) return results;
+
+        foreach (string dir in Directory.GetDirectories(jsRoot).OrderBy(Path.GetFileName, StringComparer.CurrentCulture))
+        {
+            string folderName = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(folderName) ||
+                string.Equals(folderName, SchedulerEngineBridge.JsFolderName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (!File.Exists(Path.Combine(dir, "main.js"))) continue;
+
+            string displayName = folderName;
+            var aliases = new List<string> { folderName };
+            string manifestPath = Path.Combine(dir, "manifest.json");
+            if (File.Exists(manifestPath))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath, Encoding.UTF8));
+                    if (doc.RootElement.TryGetProperty("name", out var nEl))
+                    {
+                        string? mn = nEl.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(mn))
+                        {
+                            displayName = mn;
+                            if (!aliases.Contains(mn, StringComparer.OrdinalIgnoreCase)) aliases.Add(mn);
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            results.Add(new TargetOption
+            {
+                GroupName = displayName,
+                SourceKey = $"js:{folderName}",
+                Category = "JS脚本",
+                EnabledPathingCount = 1,
+                SearchAliases = aliases
+            });
+        }
+        return results;
+    }
+
+    /// <summary>
+    /// 将原神全量秘境副本、地脉花、40 体力首领 BOSS、幽境危战与历练点纳入统一目录（零外部路线开箱即用！）
+    /// </summary>
+    private static List<TargetOption> BuildKnowledgeTargets()
+    {
+        var results = new List<TargetOption>();
+
+        foreach (var d in GenshinKnowledgeGraph.Domains)
+        {
+            var aliases = new List<string>(d.Aliases);
+            if (!string.IsNullOrWhiteSpace(d.Kind)) aliases.Add(d.Kind);
+            results.Add(new TargetOption
+            {
+                GroupName = d.DomainName,
+                SourceKey = $"domain:{d.DomainName}",
+                Category = "秘境副本",
+                Region = d.Region,
+                EnabledPathingCount = 1,
+                SearchAliases = aliases.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            });
+        }
+
+        results.Add(new TargetOption
+        {
+            GroupName = "地脉·摩拉(藏金之花)",
+            SourceKey = "leyline:藏金之花",
+            Category = "地脉与首领",
+            EnabledPathingCount = 1,
+            SearchAliases = new List<string> { "摩拉花", "金花", "藏金之花", "摩拉地脉", "金币花", "地脉摩拉" }
+        });
+        results.Add(new TargetOption
+        {
+            GroupName = "地脉·经验书(启示之花)",
+            SourceKey = "leyline:启示之花",
+            Category = "地脉与首领",
+            EnabledPathingCount = 1,
+            SearchAliases = new List<string> { "经验花", "蓝花", "启示之花", "经验书地脉", "紫书花", "地脉经验" }
+        });
+        results.Add(new TargetOption
+        {
+            GroupName = "幽境危战",
+            SourceKey = "stygian:auto",
+            Category = "地脉与首领",
+            EnabledPathingCount = 1,
+            SearchAliases = new List<string> { "幽境", "危战", "幽境危战" }
+        });
+        results.Add(new TargetOption
+        {
+            GroupName = "领取历练点奖励",
+            SourceKey = "claim:daily",
+            Category = "地脉与首领",
+            EnabledPathingCount = 1,
+            SearchAliases = new List<string> { "历练点", "领历练点", "领日常奖励", "凯瑟琳" }
+        });
+
+        foreach (var b in GenshinKnowledgeGraph.Bosses)
+        {
+            results.Add(new TargetOption
+            {
+                GroupName = b.BossName,
+                SourceKey = $"boss:{b.BossName}",
+                Category = "地脉与首领",
+                Region = b.Region,
+                EnabledPathingCount = 1,
+                SearchAliases = b.Aliases.ToList()
+            });
+        }
+
+        return results;
     }
 
     private static List<TargetOption> ScanAutoPathingCatalog(string bgiRoot)
@@ -693,12 +866,5 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         }
         catch { }
         return "根据队伍自动选择";
-    }
-
-    private static string NormalizeHomophones(string text)
-    {
-        var sb = new StringBuilder(text.Length);
-        foreach (char c in text) sb.Append(HomophoneMap.TryGetValue(c, out char m) ? m : c);
-        return sb.ToString();
     }
 }

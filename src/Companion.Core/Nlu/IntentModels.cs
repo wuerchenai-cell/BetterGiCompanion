@@ -45,8 +45,18 @@ public enum IntentKind
     QuerySingleLootCount,
     ConfirmPending,
     CancelPending,
-    SelectCandidateNumber
+    SelectCandidateNumber,
+    QueryTodayDomains,
+    ClaimDailyRewards,
+    RunAutoStygian,
+    StartMultiAccountAutopilot,
+    CancelMultiAccountAutopilot
 }
+
+/// <summary>
+/// 多目标连刷中的单个阶段槽位（如「先刷水晶块30分钟，再刷慕风蘑菇50个」）
+/// </summary>
+public sealed record FarmTargetSegment(string TargetQuery, int DurationMinutes = 0, int TargetCount = 0);
 
 /// <summary>
 /// 阶段 2 抽取出的结构化实体槽位（全部透明展示在主控台「指令沙盒」中，排查零黑盒）
@@ -75,12 +85,22 @@ public sealed class ExtractedSlots
     public int? TimerPauseMinutes { get; set; }
     public DateTime? StopAtClockTime { get; set; }
     public PostCompletionPowerAction? PostPowerAction { get; set; }
+    /// <summary>手机远程设定的定时进度播报间隔（分钟；0 表示关闭）</summary>
+    public int? AutoReportIntervalMinutes { get; set; }
+    /// <summary>是否一步直达执行角色养成材料连刷（如「直接养 阿罗夏」「给阿罗夏刷材料」）</summary>
+    public bool AutoExecuteCharacterBuild { get; set; }
 
     public string? PartyName { get; set; }
     public string? SoloTaskName { get; set; }
     public string? SoloDisplayName { get; set; }
     public string? OneDragonConfig { get; set; }
     public string? FarmTargetQuery { get; set; }
+    /// <summary>地脉花指定国家（如蒙德/璃月/稻妻/须弥/枫丹/纳塔）</summary>
+    public string? LeyLineCountry { get; set; }
+    /// <summary>多账号全自动巡航模式（一条龙 / 清体力秘境 / 清体力地脉）</summary>
+    public string? AutopilotMode { get; set; }
+    /// <summary>一句多目标连刷拆分结果（当包含 2 个及以上目标时填充）</summary>
+    public List<FarmTargetSegment> MultiFarmTargets { get; set; } = new();
     public string? AliasSelector { get; set; }
     public string? AliasNewName { get; set; }
     public int? QueueRemoveIndex { get; set; }

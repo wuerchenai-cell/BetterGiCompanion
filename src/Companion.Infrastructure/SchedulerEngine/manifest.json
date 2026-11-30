@@ -1,9 +1,9 @@
 ﻿{
   "manifest_version": 1,
   "name": "定时分段排班",
-  "version": "8.0.0",
-  "bgi_version": "0.66.0",
-  "description": "由 BetterGI Companion Studio V2.0 管理：统一任务编排、中断压栈插队、真假完成守卫、实时触发器控制、精准待命协议与远程热唤醒。",
+  "version": "9.0.0",
+  "bgi_version": "0.44.0",
+  "description": "由 BetterGI Companion v3.0 管理：统一编排地图追踪、秘境副本、地脉花、首领讨伐、草神扫码背包校准与跨号调度。",
   "authors": [
     {
       "name": "BetterGiCompanion"

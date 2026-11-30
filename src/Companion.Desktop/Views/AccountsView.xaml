@@ -9,124 +9,117 @@
     <ScrollViewer Style="{StaticResource AnimatedPageContainer}">
         <StackPanel>
             <DockPanel Margin="0,0,0,12">
-                <StackPanel>
-                    <TextBlock Text="切换账号" Style="{StaticResource StudioPageTitleText}" />
-                    <TextBlock Text="{Binding CurrentAccountSummary}" Style="{StaticResource StudioPageSubtitleText}" />
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="10,6" Command="{Binding CopyTextReportCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Copy20" FontSize="13" Margin="0,0,5,0" />
-                            <TextBlock Text="复制今日战报" FontSize="12" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <TextBlock Text="复制今日统计" FontSize="12" />
                     </ui:Button>
                     <ui:Button Appearance="Secondary" Padding="10,6" Command="{Binding ExportTextReportCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Save20" FontSize="13" Margin="0,0,5,0" />
-                            <TextBlock Text="保存战报文件" FontSize="12" VerticalAlignment="Center" />
-                        </StackPanel>
+                        <TextBlock Text="导出统计报告" FontSize="12" />
                     </ui:Button>
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="账号管理" Style="{StaticResource StudioPageTitleText}" />
+                    <TextBlock Text="{Binding CurrentAccountSummary}" Style="{StaticResource StudioPageSubtitleText}" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
             </DockPanel>
 
-            <!-- 3 秒看懂换号说明条 -->
-            <Border Background="#182235" BorderBrush="#2A3A57" BorderThickness="1" CornerRadius="9" Padding="12,9" Margin="0,0,0,12">
-                <StackPanel Orientation="Horizontal">
-                    <ui:SymbolIcon Symbol="Info20" FontSize="15" Foreground="#38BDF8" Margin="0,0,8,0" VerticalAlignment="Top" />
-                    <TextBlock Text="怎么添加第 2 个号？平时像正常玩游戏一样在电脑上登录一次另一个原神号并进大世界，助手就会自动帮你记住登录状态，以后点下面按钮就能免输密码一键互切！"
-                               Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
-
             <Border Visibility="{Binding HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#2238BDF8" BorderBrush="#5538BDF8" BorderThickness="1"
-                    CornerRadius="9" Padding="13,9" Margin="0,0,0,12">
-                <TextBlock Text="{Binding FeedbackMessage}" Foreground="#E0F2FE" FontSize="12" TextWrapping="Wrap" />
+                    Background="#1B2434" BorderBrush="#2E4266" BorderThickness="1"
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,12">
+                <TextBlock Text="{Binding FeedbackMessage}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
 
-            <!-- 常用一键换号/让位大按钮 -->
-            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
-                <WrapPanel>
-                    <ui:Button Appearance="Primary" Margin="0,0,8,6" Padding="13,7" Command="{Binding SwitchOtherAccountCommand}">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="ArrowSwap20" FontSize="13.5" Margin="0,0,5,0" />
-                            <TextBlock Text="一键切换另一个号" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ui:Button>
-                    <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="12,7" Command="{Binding EnterNoAccountStandbyCommand}" ToolTip="自动停稳任务并关闭电脑上的原神，防止你在手机上号时顶号">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="SignOut20" FontSize="13.5" Margin="0,0,5,0" />
-                            <TextBlock Text="我要自己玩（先关游戏让位）" FontSize="12" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ui:Button>
-                    <ui:Button Appearance="Secondary" Margin="0,0,8,6" Padding="12,7" Command="{Binding RestorePrimaryAccountCommand}" ToolTip="你玩完下线后点这里，电脑会自动登回原号继续挂机">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="Key20" FontSize="13.5" Foreground="#EBC56E" Margin="0,0,5,0" />
-                            <TextBlock Text="我玩完了（帮我继续挂）" FontSize="12" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ui:Button>
-                    <ui:Button Appearance="Secondary" Margin="0,0,0,6" Padding="11,7" Command="{Binding SaveCurrentAccountCredentialCommand}" ToolTip="手动把当前电脑登录的原神号立即保存进列表">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <ui:SymbolIcon Symbol="ShieldCheckmark20" FontSize="13.5" Foreground="#34D399" Margin="0,0,5,0" />
-                            <TextBlock Text="记住当前登录号" FontSize="12" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </ui:Button>
-                </WrapPanel>
+            <!-- 常用账号调度操作栏 -->
+            <Border Style="{StaticResource StudioCardBorder}" Padding="14,10" Margin="0,0,0,14">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Right" Text="登录任意账号进入大世界后将自动归档免密状态" Foreground="#6B7280" FontSize="11" VerticalAlignment="Center" />
+                    <WrapPanel>
+                        <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="13,6" Command="{Binding SwitchOtherAccountCommand}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <ui:SymbolIcon Symbol="ArrowSwap20" FontSize="13" Margin="0,0,5,0" />
+                                <TextBlock Text="切换账号" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="12,6" Command="{Binding EnterNoAccountStandbyCommand}" ToolTip="停止任务并退出游戏进入空号待命，避免多端登录冲突">
+                            <TextBlock Text="退出至空号待命" FontSize="12" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="12,6" Command="{Binding RestorePrimaryAccountCommand}" ToolTip="恢复切换前的原账号并继续挂机">
+                            <TextBlock Text="恢复原账号" FontSize="12" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="11,6" Command="{Binding SaveCurrentAccountCredentialCommand}">
+                            <TextBlock Text="归档当前账号" FontSize="12" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="12,6" Command="{Binding ToggleMultiAccountAutopilotCommand}"
+                                   ToolTip="自动遍历全部已保存账号，逐号安全切换执行一条龙日常并汇总联合战报（单号异常自动跳过）">
+                            <TextBlock Text="{Binding AutopilotButtonText}" FontSize="12" FontWeight="SemiBold" />
+                        </ui:Button>
+                    </WrapPanel>
+                </DockPanel>
             </Border>
 
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="1.1*" />
+                    <ColumnDefinition Width="1.15*" />
                     <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="1*" />
+                    <ColumnDefinition Width="0.95*" />
                 </Grid.ColumnDefinitions>
 
                 <Border Grid.Column="0" Style="{StaticResource StudioCardBorder}">
                     <StackPanel>
-                        <TextBlock Text="已记住的账号列表" Style="{StaticResource StudioSectionTitleText}" />
-                        <ListBox Height="210" ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}"
-                                 Background="#101520" BorderBrush="#28354B" BorderThickness="1" Margin="0,0,0,10">
+                        <TextBlock Text="已保存账号" Style="{StaticResource StudioSectionTitleText}" />
+                        <ListBox Style="{StaticResource CompactListBox}" Height="185"
+                                 ItemsSource="{Binding Profiles}" SelectedItem="{Binding SelectedProfile}" Margin="0,0,0,10">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="8,6">
-                                        <DockPanel>
-                                            <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="10,4"
-                                                       Command="{Binding DataContext.SwitchToProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                       CommandParameter="{Binding}">
-                                                <TextBlock Text="切到这个号" FontSize="11.5" FontWeight="SemiBold" />
-                                            </ui:Button>
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal">
-                                                    <TextBlock Text="{Binding Alias}" Foreground="#F8FAFC" FontSize="12.5" FontWeight="SemiBold" />
-                                                    <TextBlock Text="{Binding MaskedUid, StringFormat=  ({0})}" Foreground="#EBC56E" FontSize="11.5" VerticalAlignment="Center" />
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding SavedAt, StringFormat=记住于 {0:yyyy-MM-dd HH:mm}}" Foreground="#64748B" FontSize="10.5" Margin="0,2,0,0" />
+                                    <DockPanel>
+                                        <ui:Button DockPanel.Dock="Right" Appearance="Primary" Padding="10,4" VerticalAlignment="Center"
+                                                   Command="{Binding DataContext.SwitchToProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                   CommandParameter="{Binding}">
+                                            <TextBlock Text="切换" FontSize="11.5" FontWeight="SemiBold" />
+                                        </ui:Button>
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Alias}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding MaskedUid, StringFormat=  ({0})}" Foreground="#9AA3B2" FontSize="11" VerticalAlignment="Center" />
                                             </StackPanel>
-                                        </DockPanel>
-                                    </Border>
+                                            <TextBlock Text="{Binding SavedAt, StringFormat=归档时间：{0:yyyy-MM-dd HH:mm}}" Foreground="#6B7280" FontSize="10.5" Margin="0,1,0,0" />
+                                        </StackPanel>
+                                    </DockPanel>
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
 
-                        <TextBlock Text="给选中的账号起个好记的名字（比如：自己 / 朋友）" Foreground="#94A3B8" FontSize="11.5" Margin="0,0,0,6" />
+                        <TextBlock Text="账号备注名称" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,5" />
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ui:TextBox Grid.Column="0" PlaceholderText="输入好记的名字"
+                            <ui:TextBox Grid.Column="0" PlaceholderText="输入备注名称，例如：主号 / 副号"
                                         Text="{Binding NewAliasInput, UpdateSourceTrigger=PropertyChanged}" />
                             <ui:Button Grid.Column="2" Appearance="Secondary" Padding="12,6" Command="{Binding SaveProfileAliasCommand}">
-                                <TextBlock Text="保存名字" FontSize="12" />
+                                <TextBlock Text="保存备注" FontSize="12" />
                             </ui:Button>
                         </Grid>
 
-                        <Border Style="{StaticResource StudioSubCardBorder}" Padding="10,9">
+                        <Border Style="{StaticResource StudioSubCardBorder}" Padding="12,10">
                             <StackPanel>
-                                <TextBlock Text="{Binding SelectedPrefTitle}" Foreground="#EBC56E" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="这个号有草神（没草神的朋友号请保持熄灭！）"
+                                <TextBlock Text="{Binding SelectedPrefTitle}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="该账号拥有纳西妲（优先使用草神采集路线）"
                                               IsChecked="{Binding SelectedHasNahida}" HorizontalAlignment="Left" Margin="0,0,0,8" />
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="6" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <ui:TextBox Grid.Column="0" PlaceholderText="采矿队伍" Text="{Binding SelectedMiningParty, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Grid.Column="2" PlaceholderText="战斗队伍" Text="{Binding SelectedCombatParty, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Grid.Column="4" PlaceholderText="采集队伍" Text="{Binding SelectedGatherParty, UpdateSourceTrigger=PropertyChanged}" />
+                                </Grid>
                                 <Grid Margin="0,0,0,8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
@@ -135,12 +128,12 @@
                                         <ColumnDefinition Width="6" />
                                         <ColumnDefinition Width="*" />
                                     </Grid.ColumnDefinitions>
-                                    <ui:TextBox Grid.Column="0" PlaceholderText="挖矿队名" Text="{Binding SelectedMiningParty, UpdateSourceTrigger=PropertyChanged}" />
-                                    <ui:TextBox Grid.Column="2" PlaceholderText="打怪队名" Text="{Binding SelectedCombatParty, UpdateSourceTrigger=PropertyChanged}" />
-                                    <ui:TextBox Grid.Column="4" PlaceholderText="采花队名" Text="{Binding SelectedGatherParty, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Grid.Column="0" PlaceholderText="秘境队(选填)" Text="{Binding SelectedDomainParty, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Grid.Column="2" PlaceholderText="首领队(选填)" Text="{Binding SelectedBossParty, UpdateSourceTrigger=PropertyChanged}" />
+                                    <ui:TextBox Grid.Column="4" PlaceholderText="好感队(选填)" Text="{Binding SelectedFriendshipParty, UpdateSourceTrigger=PropertyChanged}" />
                                 </Grid>
                                 <ui:Button Appearance="Primary" Padding="12,5" HorizontalAlignment="Left" Command="{Binding SaveSelectedAccountPreferencesCommand}">
-                                    <TextBlock Text="保存该号草神与队伍配置" FontSize="11.5" FontWeight="SemiBold" />
+                                    <TextBlock Text="保存账号偏好" FontSize="11.5" FontWeight="SemiBold" />
                                 </ui:Button>
                             </StackPanel>
                         </Border>
@@ -149,28 +142,27 @@
 
                 <Border Grid.Column="2" Style="{StaticResource StudioCardBorder}">
                     <StackPanel>
-                        <DockPanel Margin="0,0,0,4">
-                            <TextBlock Text="{Binding CooldownSectionTitle}" Style="{StaticResource StudioSectionTitleText}" Margin="0" />
-                            <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="9,3"
-                                       Command="{Binding ClearAllCooldownsCommand}">
-                                <TextBlock Text="清空本号" FontSize="11" />
+                        <DockPanel Margin="0,0,0,6">
+                            <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="9,3" Margin="8,0,0,0" Command="{Binding ClearAllCooldownsCommand}">
+                                <TextBlock Text="重置全部" FontSize="11" />
                             </ui:Button>
+                            <TextBlock Text="{Binding CooldownSectionTitle}" Style="{StaticResource StudioSectionTitleText}" Margin="0"
+                                       TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         </DockPanel>
-                        <TextBlock Text="每个账号的大世界特产 48 小时冷却完全独立记录；点左侧不同账号可切换查看并清理对应号的冷却" Foreground="#64748B" FontSize="10.5" TextWrapping="Wrap" Margin="0,0,0,8" />
+                        <TextBlock Text="各账号特产（48h）与矿石（72h）刷新冷却独立记录。" Foreground="#9AA3B2" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" />
 
-                        <ListBox Height="250" ItemsSource="{Binding ActiveCooldowns}"
-                                 Background="#101520" BorderBrush="#28354B" BorderThickness="1">
+                        <ListBox Style="{StaticResource CompactListBox}" Height="320" ItemsSource="{Binding ActiveCooldowns}">
                             <ListBox.ItemTemplate>
                                 <DataTemplate>
-                                    <DockPanel Margin="6,5">
-                                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="8,2"
+                                    <DockPanel>
+                                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="8,2" VerticalAlignment="Center"
                                                    Command="{Binding DataContext.ClearSingleCooldownCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                    CommandParameter="{Binding}">
                                             <TextBlock Text="清除" FontSize="11" />
                                         </ui:Button>
                                         <StackPanel>
-                                            <TextBlock Text="{Binding GroupName}" Foreground="#F1F5F9" FontSize="12" FontWeight="SemiBold" />
-                                            <TextBlock Text="{Binding RemainingText, StringFormat=距离刷新还剩：{0}}" Foreground="#38BDF8" FontSize="11" />
+                                            <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" />
+                                            <TextBlock Text="{Binding RemainingText, StringFormat=剩余冷却：{0}}" Foreground="#9AA3B2" FontSize="11" />
                                         </StackPanel>
                                     </DockPanel>
                                 </DataTemplate>
