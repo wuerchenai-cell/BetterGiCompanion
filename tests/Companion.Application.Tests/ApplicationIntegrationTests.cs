@@ -1767,4 +1767,51 @@ public sealed class ApplicationIntegrationTests : IDisposable
         Assert.DoesNotContain("待生效指令", qAfterUndo.Text);
         Assert.Contains("1. 异种合成魔兽", qAfterUndo.Text);
     }
+
+    // ==================== 事故 AF（v3.2.1 社区一条龙根治：0.66/茶包版无字 Play24 图标按钮 + 0.67 SoloTaskButton 撞名左栏防护！） ====================
+    [Fact]
+    public void IncidentAF_V321_OneDragonButtonSelection_LegacyIcon_V067SoloButton_AndLeftNavCollision()
+    {
+        // 1. BetterGI 0.66.x / 茶包版 0.67.2：一条龙启动按钮为无字纯 Play24 图标（Label="", AutoId=""），夹在「任务列表」与 AddTaskGroupButton 之间！
+        var legacyCands = new[]
+        {
+            new BetterGiUiaDriver.OneDragonButtonCandidate(0, "启动", "", 20, 120, 120, 36, true, false, false), // 左侧导航栏「启动」
+            new BetterGiUiaDriver.OneDragonButtonCandidate(1, "", "", 360, 102, 36, 32, true, false, true),      // 真正的一条龙无字 Play24 启动按钮！
+            new BetterGiUiaDriver.OneDragonButtonCandidate(2, "", "AddTaskGroupButton", 406, 102, 36, 32, true, false, true)
+        };
+        int hitLegacy = BetterGiUiaDriver.SelectOneDragonStartButtonIndex(legacyCands, windowLeft: 0, taskListLabelLeft: 220, taskListLabelCenterY: 118, addTaskGroupBtnLeft: 406, out string r1);
+        Assert.Equal(1, hitLegacy);
+        Assert.Contains("AnchorIconButton", r1);
+
+        // 2. BetterGI 0.67.0 官方版：SoloTaskButton 文本为「启动」，与左侧导航栏「启动」同名！必须精准选右栏 SoloTaskButton，绝不误点左侧导航！
+        var v067Cands = new[]
+        {
+            new BetterGiUiaDriver.OneDragonButtonCandidate(0, "启动", "", 18, 120, 120, 36, true, false, false),
+            new BetterGiUiaDriver.OneDragonButtonCandidate(1, "启动", "", 345, 102, 54, 32, true, false, true),
+            new BetterGiUiaDriver.OneDragonButtonCandidate(2, "", "AddTaskGroupButton", 406, 102, 36, 32, true, false, true)
+        };
+        int hitV067 = BetterGiUiaDriver.SelectOneDragonStartButtonIndex(v067Cands, windowLeft: 0, taskListLabelLeft: 220, taskListLabelCenterY: 118, addTaskGroupBtnLeft: 406, out string r2);
+        Assert.Equal(1, hitV067);
+        Assert.Contains("AnchorButton", r2);
+
+        // 3. 改版 UI 样式包裹导致父级不同（IsSameParentAsTaskList=false），仍可通过同水平行坐标夹逼精准锁定无字 Play24 启动按钮！
+        var wrappedCands = new[]
+        {
+            new BetterGiUiaDriver.OneDragonButtonCandidate(0, "", "", 980, 10, 32, 32, true, false, false), // 顶部标题栏无字按钮
+            new BetterGiUiaDriver.OneDragonButtonCandidate(1, "", "", 352, 104, 34, 30, true, false, false), // 同行右侧启动按钮
+            new BetterGiUiaDriver.OneDragonButtonCandidate(2, "", "AddTaskGroupButton", 405, 104, 34, 30, true, false, false)
+        };
+        int hitWrapped = BetterGiUiaDriver.SelectOneDragonStartButtonIndex(wrappedCands, windowLeft: 0, taskListLabelLeft: 220, taskListLabelCenterY: 118, addTaskGroupBtnLeft: 405, out _);
+        Assert.Equal(1, hitWrapped);
+
+        // 4. L2 语义降级模式（无锚点时）依然严格跳过左侧导航栏 195px 内的「启动」，命中右侧「开始一条龙」！
+        var semanticCands = new[]
+        {
+            new BetterGiUiaDriver.OneDragonButtonCandidate(0, "启动", "", 24, 120, 120, 36, true, false, false),
+            new BetterGiUiaDriver.OneDragonButtonCandidate(1, "开始一条龙", "", 340, 104, 96, 34, true, false, false)
+        };
+        int hitSem = BetterGiUiaDriver.SelectOneDragonStartButtonIndex(semanticCands, windowLeft: 10, taskListLabelLeft: null, taskListLabelCenterY: null, addTaskGroupBtnLeft: null, out string r4);
+        Assert.Equal(1, hitSem);
+        Assert.Contains("Semantic", r4);
+    }
 }

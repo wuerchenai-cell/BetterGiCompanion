@@ -623,6 +623,18 @@ public sealed class CommandOrchestrator
             var state = _snapshotProvider();
             await WaitStopOldTaskGracefullyAsync(state, traceId).ConfigureAwait(false);
             var res = await _driver.TriggerGroupOrOneDragonAsync(state.BgiRootPath, isOneDragon: true, configName, state.IsChildSession).ConfigureAwait(false);
+            if (!res.Ok && state.IsBgiProcessRunning)
+            {
+                // 自愈重试：偶发旧任务刚释放或一条龙按钮尚未渲染完成，补停清场 900ms 后自动重试一次！
+                _logger.Warn("Orchestrator", $"首次启动一条龙失败 ({res.ErrorCode}): {res.Message}，正在清场并自动重试...", traceId);
+                var latestSnap = _snapshotProvider();
+                if (latestSnap.IsBgiProcessRunning && latestSnap.HasCancelHotkey)
+                {
+                    try { await _driver.SendReliableCancelHotkeyAsync(latestSnap, _hudHwndProvider()).ConfigureAwait(false); } catch { }
+                }
+                await Task.Delay(900).ConfigureAwait(false);
+                res = await _driver.TriggerGroupOrOneDragonAsync(state.BgiRootPath, isOneDragon: true, configName, state.IsChildSession).ConfigureAwait(false);
+            }
             return res.Ok
                 ? OperationResult.Success($"🐉 已通过【{res.Data}】启动 BetterGI 一条龙：【{configName}】！", traceId)
                 : OperationResult.Fail($"启动一条龙失败：{res.Message}", res.ErrorCode, traceId);

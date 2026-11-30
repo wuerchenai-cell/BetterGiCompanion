@@ -200,34 +200,34 @@ public static class BetterGiUiaDriver
             var (root, hwnd, err) = FindBetterGiMainWindow(bgiRoot, isChildContext, trace);
             if (root == null) return Finish(bgiRoot, trace, new UiaResult { Ok = false, Message = err });
 
-            if (!ClickNavEntry(root, hwnd, new[] { "一条龙", "OneDragon", "One-Dragon" }, trace))
+            if (!ClickNavEntry(root, hwnd, new[] { "一条龙", "OneDragon", "One-Dragon", "One Dragon" }, trace))
                 return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "NavOneDragonFailed", Message = "未找到「一条龙」导航入口" });
 
-            WaitUntil(() => IsOnOneDragonPage(root), 1500);
+            WaitUntil(() => IsOnOneDragonPage(root), 1800);
             if (!IsOnOneDragonPage(root))
             {
-                var navEl = FindFastByExactName(root, new[] { "一条龙", "OneDragon", "One-Dragon" });
+                var navEl = FindFastByExactName(root, new[] { "一条龙", "OneDragon", "One-Dragon", "One Dragon" });
                 if (navEl != null) ClickByCoords(navEl, hwnd, trace);
-                WaitUntil(() => IsOnOneDragonPage(root), 1500);
+                WaitUntil(() => IsOnOneDragonPage(root), 1800);
             }
             if (!IsOnOneDragonPage(root))
                 return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "NotOnOneDragonPage", Message = "未能切换到 BetterGI「一条龙」页面" });
 
             Thread.Sleep(260);
-            var startBtn = WaitFindOneDragonStartButton(root, 2800, trace);
+            var startBtn = WaitFindOneDragonStartButton(root, hwnd, 4200, trace);
             if (startBtn == null)
             {
                 // 茶包版/0.67.x 兼容：切页重刷一次再查，避免异步界面尚未渲染完成
                 ClickNavEntry(root, hwnd, new[] { "启动", "Home", "Start" }, trace);
                 Thread.Sleep(320);
-                ClickNavEntry(root, hwnd, new[] { "一条龙", "OneDragon", "One-Dragon" }, trace);
-                Thread.Sleep(350);
-                startBtn = WaitFindOneDragonStartButton(root, 2600, trace);
+                ClickNavEntry(root, hwnd, new[] { "一条龙", "OneDragon", "One-Dragon", "One Dragon" }, trace);
+                Thread.Sleep(380);
+                startBtn = WaitFindOneDragonStartButton(root, hwnd, 3600, trace);
             }
             if (startBtn == null)
             {
                 DumpVisibleButtonsForTrace(root, trace);
-                return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "StartBtnNotFound", Message = "未找到一条龙启动按钮（可在 BetterGI 更新日志/诊断文件查看当前页面按钮名称）" });
+                return Finish(bgiRoot, trace, new UiaResult { Ok = false, Detail = "StartBtnNotFound", Message = "未找到一条龙启动按钮（已将当前页面控件坐标快照写入 uia_last_fail_trace.log）" });
             }
 
             if (ClickButton(startBtn, hwnd, trace))
@@ -397,98 +397,298 @@ public static class BetterGiUiaDriver
         FindExactButton(root, new[] { "连续执行", "Run All" }, Array.Empty<string>()) != null ||
         FindFastByExactName(root, new[] { "新增配置组" }) != null;
 
+    /// <summary>
+    /// 一条龙页面按钮 UIA 几何/语义快照（纯数据模型，供 4 级锚点选择器与自动化单元测试复用）
+    /// </summary>
+    public sealed record OneDragonButtonCandidate(
+        int Index,
+        string Label,
+        string AutomationId,
+        double Left,
+        double Top,
+        double Width,
+        double Height,
+        bool IsEnabled,
+        bool IsOffscreen,
+        bool IsSameParentAsTaskList);
+
     private static bool IsOnOneDragonPage(AutomationElement root)
     {
-        // Bug-07 & 茶包版 0.67.2 兼容：严格区分调度器页面，同时兼容新版/茶包版一条龙按钮与标题
+        // Bug-07 & 茶包版 0.67.2 / 官方 0.67.0 兼容：严格区分调度器页面，同时兼容新版/旧版/茶包版一条龙特征锚点
         if (IsOnSchedulerPage(root)) return false;
         try
         {
+            if (FindByAutomationId(root, "AddTaskGroupButton") != null) return true;
+
             bool hasOneDragonFeature =
-                FindFastByExactName(root, new[] { "新增配置", "一条龙配置", "任务列表", "领取邮件", "领取每日委托奖励", "合成浓缩树脂", "开始一条龙", "运行一条龙", "一键启动" }) != null;
+                FindFastByExactName(root, new[] { "任务列表", "Task List", "新增配置", "一条龙配置", "领取邮件", "领取每日委托奖励", "合成浓缩树脂", "开始一条龙", "运行一条龙", "一键启动" }) != null;
             if (hasOneDragonFeature) return true;
 
             bool hasCombo = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox)) != null;
-            bool hasStartBtn = FindOneDragonStartButton(root) != null;
-            return hasCombo && hasStartBtn;
+            var (hitBtn, _) = FindOneDragonStartButton(root);
+            return hasCombo && hitBtn != null;
         }
         catch { return false; }
     }
 
-    private static AutomationElement? WaitFindOneDragonStartButton(AutomationElement root, int timeoutMs, StringBuilder trace)
+    private static AutomationElement? WaitFindOneDragonStartButton(AutomationElement root, IntPtr hwnd, int timeoutMs, StringBuilder trace)
     {
         var sw = Stopwatch.StartNew();
+        bool clickedStopOnce = false;
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
-            var b = FindOneDragonStartButton(root);
-            if (b != null)
+            var (btn, matchReason) = FindOneDragonStartButton(root);
+            if (btn != null)
             {
-                trace.AppendLine($"  -> Matched OneDragon button: Name=\"{b.Current.Name}\" AutoId=\"{b.Current.AutomationId}\"");
-                return b;
+                string lbl = ExtractButtonLabel(btn);
+                bool enabled = false;
+                try { enabled = btn.Current.IsEnabled; } catch { }
+
+                // 0.67.0 SoloTaskButton：若当前显示「停止」，说明一条龙仍残留运行态 -> 先点停止清场再等恢复成「启动」
+                if (!clickedStopOnce && enabled && lbl is "停止" or "停止运行" or "Stop")
+                {
+                    clickedStopOnce = true;
+                    trace.AppendLine($"  -> OneDragon button is currently '{lbl}' ({matchReason}), clicking Stop first");
+                    ClickButton(btn, hwnd, trace);
+                    Thread.Sleep(600);
+                    continue;
+                }
+
+                // 若处于「停止中 / 处理中…」或短暂 Disabled（刚停完旧任务释放锁中），继续等待恢复可用！
+                if (!enabled || lbl.Contains("停止中", StringComparison.Ordinal) || lbl.Contains("处理中", StringComparison.Ordinal) || lbl.Contains("启动中", StringComparison.Ordinal))
+                {
+                    Thread.Sleep(200);
+                    continue;
+                }
+
+                trace.AppendLine($"  -> Matched OneDragon button ({matchReason}): Name=\"{lbl}\" AutoId=\"{btn.Current.AutomationId}\"");
+                return btn;
             }
-            Thread.Sleep(160);
+            Thread.Sleep(180);
         }
         return null;
     }
 
     /// <summary>
-    /// 三级泛化查找一条龙启动按钮（全面兼容官方版、0.67.2 茶包版及改版 UI）：
-    /// 1. 精确按钮名；2. 按钮自身 Name / AutomationId / 子 TextBlock 包含启动/开始/运行词（排除新增/保存/停止/左侧导航等干扰）。
+    /// 4 级全版本通杀一条龙启动按钮定位器：
+    /// L1 黄金几何锚点（同父容器 / 同水平行夹在「任务列表」与 AddTaskGroupButton 之间的第 1 颗按钮 — 100% 通杀 0.66/茶包版无字 Play24 图标按钮与 0.67 SoloTaskButton！）
+    /// L2 严格避开最左侧导航栏的语义匹配（「开始一条龙」「一键启动」「启动」「开始」「运行」）
     /// </summary>
-    private static AutomationElement? FindOneDragonStartButton(AutomationElement root)
+    private static (AutomationElement? Button, string Reason) FindOneDragonStartButton(AutomationElement root)
     {
-        string[] exactNames = { "开始一条龙", "运行一条龙", "开始运行", "立即运行", "一键启动", "启动", "开始", "运行", "Start", "Run" };
-        string[] excludes = { "启动停止", "添加", "新增", "新建", "删除", "保存", "连续执行", "停止", "取消", "导入", "导出", "打开", "刷新", "编辑", "复制", "重命名", "设置" };
-
-        var exact = FindExactButton(root, exactNames, excludes);
-        if (exact != null) return exact;
-
         try
         {
-            var allBtns = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
-            AutomationElement? bestVisible = null;
-            AutomationElement? bestOffscreen = null;
-            double bestScore = -1;
+            Rect winRect = Rect.Empty;
+            try { winRect = root.Current.BoundingRectangle; } catch { }
 
-            for (int i = 0; i < allBtns.Count; i++)
+            AutomationElement? taskListLabel = FindFastByExactName(root, new[] { "任务列表", "Task List" });
+            AutomationElement? addGroupBtn = FindByAutomationId(root, "AddTaskGroupButton");
+
+            Rect taskListRect = Rect.Empty;
+            AutomationElement? taskListParent = null;
+            if (taskListLabel != null)
             {
-                var btn = allBtns[i];
-                if (btn == null || !btn.Current.IsEnabled) continue;
+                try { taskListRect = taskListLabel.Current.BoundingRectangle; } catch { }
+                try { taskListParent = TreeWalker.ControlViewWalker.GetParent(taskListLabel); } catch { }
+            }
 
-                string text = ExtractButtonLabel(btn);
-                string autoId = btn.Current.AutomationId ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(text) && string.IsNullOrWhiteSpace(autoId)) continue;
-                if (excludes.Any(ex => text.Contains(ex, StringComparison.OrdinalIgnoreCase))) continue;
-
-                double score = 0;
-                if (text.Contains("一条龙", StringComparison.OrdinalIgnoreCase) &&
-                    (text.Contains("开始", StringComparison.OrdinalIgnoreCase) || text.Contains("运行", StringComparison.OrdinalIgnoreCase) || text.Contains("启动", StringComparison.OrdinalIgnoreCase)))
-                    score = 100;
-                else if (text.Contains("开始运行", StringComparison.OrdinalIgnoreCase) || text.Contains("立即启动", StringComparison.OrdinalIgnoreCase) || text.Contains("一键启动", StringComparison.OrdinalIgnoreCase))
-                    score = 90;
-                else if (text.Contains("启动", StringComparison.OrdinalIgnoreCase) || text.Contains("开始", StringComparison.OrdinalIgnoreCase) || text.Contains("运行", StringComparison.OrdinalIgnoreCase))
-                    score = 70;
-                else if (autoId.Contains("Start", StringComparison.OrdinalIgnoreCase) || autoId.Contains("RunOneDragon", StringComparison.OrdinalIgnoreCase))
-                    score = 60;
-
-                if (score <= 0) continue;
-
-                // 避开最左侧导航栏（如「启动」导航项往往位于窗口最左侧 180px 内）
-                var rect = btn.Current.BoundingRectangle;
-                var winRect = root.Current.BoundingRectangle;
-                if (!rect.IsEmpty && !winRect.IsEmpty && (rect.Left - winRect.Left) < 190 && text == "启动")
-                    continue;
-
-                if (!btn.Current.IsOffscreen && score > bestScore)
+            Rect addBtnRect = Rect.Empty;
+            if (addGroupBtn != null)
+            {
+                try { addBtnRect = addGroupBtn.Current.BoundingRectangle; } catch { }
+                if (taskListParent == null)
                 {
-                    bestScore = score;
-                    bestVisible = btn;
-                }
-                else if (bestOffscreen == null)
-                {
-                    bestOffscreen = btn;
+                    try { taskListParent = TreeWalker.ControlViewWalker.GetParent(addGroupBtn); } catch { }
                 }
             }
-            return bestVisible ?? bestOffscreen;
+
+            // L1a 极速通道：直接在「任务列表」与 AddTaskGroupButton 的共同父 Grid 中查找全部 Button
+            if (taskListParent != null)
+            {
+                var headerBtns = taskListParent.FindAll(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+                var headerCands = BuildButtonCandidates(headerBtns, taskListParent);
+                int headerHit = SelectOneDragonStartButtonIndex(
+                    headerCands,
+                    winRect.IsEmpty ? 0 : winRect.Left,
+                    taskListRect.IsEmpty ? (double?)null : taskListRect.Left,
+                    taskListRect.IsEmpty ? (double?)null : taskListRect.Top + taskListRect.Height / 2.0,
+                    addBtnRect.IsEmpty ? (double?)null : addBtnRect.Left,
+                    out string hReason);
+                if (headerHit >= 0 && headerHit < headerBtns.Count)
+                {
+                    return (headerBtns[headerHit], $"L1a:{hReason}");
+                }
+            }
+
+            // L1b + L2 全树扫描（兼容父级容器被样式包装的改版/茶包版，且保留无字纯图标按钮参与几何锚点匹配！）
+            var allBtns = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+            var allCands = BuildButtonCandidates(allBtns, taskListParent);
+            int hitIdx = SelectOneDragonStartButtonIndex(
+                allCands,
+                winRect.IsEmpty ? 0 : winRect.Left,
+                taskListRect.IsEmpty ? (double?)null : taskListRect.Left,
+                taskListRect.IsEmpty ? (double?)null : taskListRect.Top + taskListRect.Height / 2.0,
+                addBtnRect.IsEmpty ? (double?)null : addBtnRect.Left,
+                out string reason);
+
+            if (hitIdx >= 0 && hitIdx < allBtns.Count)
+            {
+                return (allBtns[hitIdx], reason);
+            }
+            return (null, "None");
+        }
+        catch
+        {
+            return (null, "Exception");
+        }
+    }
+
+    private static System.Collections.Generic.List<OneDragonButtonCandidate> BuildButtonCandidates(AutomationElementCollection btns, AutomationElement? taskListParent)
+    {
+        var list = new System.Collections.Generic.List<OneDragonButtonCandidate>(btns.Count);
+        for (int i = 0; i < btns.Count; i++)
+        {
+            var b = btns[i];
+            if (b == null) continue;
+            try
+            {
+                Rect r = b.Current.BoundingRectangle;
+                bool sameParent = false;
+                if (taskListParent != null)
+                {
+                    try
+                    {
+                        var p = TreeWalker.ControlViewWalker.GetParent(b);
+                        sameParent = p != null && System.Windows.Automation.Automation.Compare(p, taskListParent);
+                    }
+                    catch { }
+                }
+                list.Add(new OneDragonButtonCandidate(
+                    i,
+                    ExtractButtonLabel(b),
+                    b.Current.AutomationId ?? string.Empty,
+                    r.IsEmpty || double.IsInfinity(r.Left) ? -1 : r.Left,
+                    r.IsEmpty || double.IsInfinity(r.Top) ? -1 : r.Top,
+                    r.IsEmpty || double.IsInfinity(r.Width) ? 0 : r.Width,
+                    r.IsEmpty || double.IsInfinity(r.Height) ? 0 : r.Height,
+                    b.Current.IsEnabled,
+                    b.Current.IsOffscreen,
+                    sameParent));
+            }
+            catch { }
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 纯算法核心：根据几何锚点与语义特征从候选按钮中精准挑出一条龙启动按钮（支持无字 Play24 图标按钮 & 0.67 SoloTaskButton，杜绝误点左侧导航栏「启动」！）
+    /// </summary>
+    public static int SelectOneDragonStartButtonIndex(
+        System.Collections.Generic.IReadOnlyList<OneDragonButtonCandidate> candidates,
+        double windowLeft,
+        double? taskListLabelLeft,
+        double? taskListLabelCenterY,
+        double? addTaskGroupBtnLeft,
+        out string matchedReason)
+    {
+        matchedReason = string.Empty;
+        if (candidates == null || candidates.Count == 0) return -1;
+
+        string[] hardExcludes = { "启动停止", "添加", "新增", "新建", "删除", "保存", "连续执行", "取消", "导入", "导出", "打开", "刷新", "编辑", "复制", "重命名", "设置" };
+
+        static bool IsExcludedBtn(OneDragonButtonCandidate c, string[] excludes)
+        {
+            if (string.Equals(c.AutomationId, "AddTaskGroupButton", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrWhiteSpace(c.Label) && excludes.Any(ex => c.Label.Contains(ex, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
+        // L1 黄金几何锚点：与「任务列表」同父容器或同水平行（|cy - labelCy| <= 30），位于「任务列表」右侧且在 AddTaskGroupButton 左侧的第 1 颗按钮！
+        // 注意：刻意允许 Label == "" && AutomationId == ""，从而 100% 精准命中 0.66 / 茶包版 0.67.2 的无字 Play24 图标启动按钮！
+        var anchorMatches = candidates
+            .Where(c => !IsExcludedBtn(c, hardExcludes) && c.Width >= 14 && c.Height >= 14 && c.Left >= 0)
+            .Where(c =>
+            {
+                if (c.IsSameParentAsTaskList)
+                {
+                    if (addTaskGroupBtnLeft.HasValue && c.Left >= addTaskGroupBtnLeft.Value - 2) return false;
+                    return true;
+                }
+                if (taskListLabelLeft.HasValue && taskListLabelCenterY.HasValue)
+                {
+                    double cy = c.Top + c.Height / 2.0;
+                    bool sameRow = Math.Abs(cy - taskListLabelCenterY.Value) <= 30;
+                    bool rightOfLabel = c.Left >= taskListLabelLeft.Value + 16;
+                    bool leftOfAddOrNear = addTaskGroupBtnLeft.HasValue
+                        ? c.Left < addTaskGroupBtnLeft.Value - 2
+                        : (c.Left - taskListLabelLeft.Value) <= 280;
+                    return sameRow && rightOfLabel && leftOfAddOrNear;
+                }
+                return false;
+            })
+            .OrderByDescending(c => c.IsSameParentAsTaskList)
+            .ThenBy(c => c.IsOffscreen)
+            .ThenBy(c => c.Left)
+            .ToList();
+
+        if (anchorMatches.Count > 0)
+        {
+            matchedReason = string.IsNullOrWhiteSpace(anchorMatches[0].Label)
+                ? "AnchorIconButton(Play24)"
+                : $"AnchorButton({anchorMatches[0].Label})";
+            return anchorMatches[0].Index;
+        }
+
+        // L2 语义精准匹配（严格避开最左侧导航栏 195px 区域，杜绝误点左侧「启动」导航项！）
+        OneDragonButtonCandidate? best = null;
+        double bestScore = -1;
+        foreach (var c in candidates)
+        {
+            if (IsExcludedBtn(c, hardExcludes)) continue;
+            if (string.IsNullOrWhiteSpace(c.Label) && string.IsNullOrWhiteSpace(c.AutomationId)) continue;
+            if (c.Label is "停止" or "停止运行" or "Stop") continue;
+
+            // 严禁命中窗口最左侧 195px 导航栏中的「启动」项
+            if (c.Left >= 0 && (c.Left - windowLeft) < 195 && c.Label is "启动" or "Start" or "Home")
+                continue;
+
+            double score = 0;
+            if (c.Label.Contains("一条龙", StringComparison.OrdinalIgnoreCase) &&
+                (c.Label.Contains("开始", StringComparison.OrdinalIgnoreCase) || c.Label.Contains("运行", StringComparison.OrdinalIgnoreCase) || c.Label.Contains("启动", StringComparison.OrdinalIgnoreCase)))
+                score = 100;
+            else if (c.Label is "开始运行" or "立即运行" or "一键启动" or "一键执行" or "开始执行")
+                score = 92;
+            else if (c.Label is "启动" or "开始" or "运行" or "Start" or "Run")
+                score = 80;
+            else if (c.Label.Contains("启动", StringComparison.OrdinalIgnoreCase) || c.Label.Contains("开始", StringComparison.OrdinalIgnoreCase) || c.Label.Contains("运行", StringComparison.OrdinalIgnoreCase))
+                score = 65;
+            else if (c.AutomationId.Contains("Start", StringComparison.OrdinalIgnoreCase) || c.AutomationId.Contains("RunOneDragon", StringComparison.OrdinalIgnoreCase))
+                score = 60;
+
+            if (score <= 0) continue;
+            if (!c.IsOffscreen) score += 10;
+            if (c.IsEnabled) score += 5;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                best = c;
+            }
+        }
+
+        if (best != null)
+        {
+            matchedReason = $"Semantic({best.Label})";
+            return best.Index;
+        }
+        return -1;
+    }
+
+    private static AutomationElement? FindByAutomationId(AutomationElement root, string automationId)
+    {
+        try
+        {
+            return root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, automationId));
         }
         catch { return null; }
     }
@@ -515,16 +715,23 @@ public static class BetterGiUiaDriver
     {
         try
         {
+            var taskList = FindFastByExactName(root, new[] { "任务列表", "Task List" });
+            if (taskList != null)
+            {
+                var tr = taskList.Current.BoundingRectangle;
+                trace.AppendLine($"  -> Anchor '任务列表' Rect=({tr.Left:F0},{tr.Top:F0},{tr.Width:F0}x{tr.Height:F0})");
+            }
             var allBtns = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
             var names = new System.Collections.Generic.List<string>();
-            for (int i = 0; i < allBtns.Count && names.Count < 25; i++)
+            for (int i = 0; i < allBtns.Count && names.Count < 30; i++)
             {
-                string lbl = ExtractButtonLabel(allBtns[i]);
-                string aid = allBtns[i].Current.AutomationId ?? "";
-                if (!string.IsNullOrWhiteSpace(lbl) || !string.IsNullOrWhiteSpace(aid))
-                    names.Add($"{lbl}[{aid}]");
+                var b = allBtns[i];
+                string lbl = ExtractButtonLabel(b);
+                string aid = b.Current.AutomationId ?? "";
+                var r = b.Current.BoundingRectangle;
+                names.Add($"\"{lbl}\"[{aid}]@({r.Left:F0},{r.Top:F0},{r.Width:F0}x{r.Height:F0},en={b.Current.IsEnabled})");
             }
-            trace.AppendLine("  -> Visible buttons snapshot: " + string.Join(", ", names));
+            trace.AppendLine("  -> Buttons snapshot: " + string.Join(", ", names));
         }
         catch { }
     }
@@ -546,16 +753,34 @@ public static class BetterGiUiaDriver
     {
         var el = FindFastByExactName(root, names);
         if (el == null) { trace.AppendLine($"Nav [{string.Join("/", names)}] not found"); return false; }
+
+        // 关键加固：WPF-UI NavigationViewItem 往往被命中其内部的 TextBlock（不支持 Invoke/Select），
+        // 必须向上爬最多 5 层祖先找到真正的 NavigationViewItem / ListItem / Button 静默调用 Invoke/Select，无需抢前台焦点！
         bool patOk = false;
         try
         {
-            if (el.TryGetCurrentPattern(InvokePattern.Pattern, out object ip) && ip is InvokePattern inv) { inv.Invoke(); patOk = true; }
-            else if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object sp) && sp is SelectionItemPattern sel) { sel.Select(); patOk = true; }
+            var cur = el;
+            for (int hop = 0; hop < 5 && cur != null; hop++)
+            {
+                if (cur.TryGetCurrentPattern(InvokePattern.Pattern, out object ip) && ip is InvokePattern inv)
+                {
+                    inv.Invoke();
+                    patOk = true;
+                    break;
+                }
+                if (cur.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object sp) && sp is SelectionItemPattern sel)
+                {
+                    sel.Select();
+                    patOk = true;
+                    break;
+                }
+                cur = TreeWalker.RawViewWalker.GetParent(cur);
+            }
         }
         catch { }
         if (!patOk) return ClickByCoords(el, hwnd, trace);
 
-        Thread.Sleep(180);
+        Thread.Sleep(200);
         if (names.Contains("调度器") && !IsOnSchedulerPage(root)) return ClickByCoords(el, hwnd, trace);
         if (names.Contains("一条龙") && !IsOnOneDragonPage(root)) return ClickByCoords(el, hwnd, trace);
         return true;
@@ -733,16 +958,19 @@ public static class BetterGiUiaDriver
 
     private static AutomationElement? FindFastByExactName(AutomationElement root, string[] names)
     {
+        AutomationElement? offscreenFallback = null;
         foreach (string n in names)
         {
             try
             {
                 var found = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, n));
-                if (found != null && !found.Current.BoundingRectangle.IsEmpty) return found;
+                if (found == null) continue;
+                if (!found.Current.BoundingRectangle.IsEmpty) return found;
+                offscreenFallback ??= found;
             }
             catch { }
         }
-        return null;
+        return offscreenFallback;
     }
 
     private static bool WaitUntil(Func<bool> cond, int timeoutMs)
