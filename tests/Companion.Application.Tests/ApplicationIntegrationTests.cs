@@ -207,7 +207,8 @@ public sealed class ApplicationIntegrationTests : IDisposable
         public OperationResult ApplyProfileAndSwapProgress(string bgiRoot, string? fromAccountKey, SavedAccountProfile target) => OperationResult.Success("applied");
         public void ArchiveCurrentProgressFile(string bgiRoot, string accountKey) => ArchivedProgressKeys.Add(accountKey);
         public void SwapProgressFiles(string bgiRoot, string? fromAccountKey, string? toAccountKey) => SwappedProgressPairs.Add((fromAccountKey, toAccountKey));
-        public FarmPlan? SwapAccountSchedulePlan(string bgiRoot, string? fromAccountKey, string? toAccountKey) => null;
+        public FarmPlan? MockSavedPlanToReturn { get; set; }
+        public FarmPlan? SwapAccountSchedulePlan(string bgiRoot, string? fromAccountKey, string? toAccountKey) => MockSavedPlanToReturn;
     }
 
     private (SessionMonitorService Monitor, CommandOrchestrator Orchestrator, FakeAutomationDriver Driver, JsonCooldownStore Cooldowns, TargetCatalogProvider Catalog, SchedulerEngineBridge Bridge, FakeVaultStore Vault)
@@ -1652,5 +1653,57 @@ public sealed class ApplicationIntegrationTests : IDisposable
 
         var rBrowse = await cmd.ExecuteAsync("列出 武器");
         Assert.Contains("武器养成", rBrowse.Text);
+    }
+
+    // ==================== 事故 AD（v3.1.1 实战根治：纯换号绝不诈尸重跑 3 天前的旧石珀排班 + 「换号 养阿罗夏」一步直达！） ====================
+    [Fact]
+    public async Task IncidentAD_V311_PureSwitchAccountStandsByWithoutStalePlan_AndSwitchWithBuildWorks()
+    {
+        // 准备阿罗夏所需路线目录（植绒草 + 异种合成魔兽）
+        foreach (var rel in new[] { Path.Combine("地方特产", "至冬", "植绒草"), Path.Combine("敌人与魔物", "异种合成魔兽") })
+        {
+            string d = Path.Combine(_bgiRoot, "User", "AutoPathing", rel);
+            Directory.CreateDirectory(d);
+            File.WriteAllText(Path.Combine(d, "01.json"), "{}");
+        }
+
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        // 模拟朋友号硬盘里躺着 3 天前残留的历史排班「石珀 → 遗迹守卫」
+        vault.MockSavedPlanToReturn = new FarmPlan
+        {
+            Stages = new()
+            {
+                new FarmStage { GroupName = "石珀", SourceKey = @"catalog:地方特产\璃月\石珀" },
+                new FarmStage { GroupName = "遗迹守卫" }
+            }
+        };
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+        monitor.PollOnce();
+
+        // 1. 纯发「换号」-> 必须安全进大世界原地待命（stages 为空 + AUTO_ENTER_STANDBY），绝不诈尸自动去打「石珀」！
+        var pureSwReply = await cmd.ExecuteAsync("换号");
+        Assert.Contains("待命", pureSwReply.Text);
+        Assert.Contains("未自动重跑该号历史排班", pureSwReply.Text);
+        Assert.Contains("石珀", pureSwReply.Text);
+
+        string schedPath = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler", "schedule.json");
+        var schedDoc = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        Assert.Empty(schedDoc["stages"]!.AsArray()); // 一条历史僵尸阶段都不会自动执行！
+
+        // 2. 发「换号 养阿罗夏」-> 一步自动切号并直接部署 [植绒草 → 异种合成魔兽]！
+        var swBuildReply = await cmd.ExecuteAsync("换号 养阿罗夏");
+        Assert.Contains("全自动换号成功", swBuildReply.Text);
+        Assert.Contains("植绒草", swBuildReply.Text);
+        Assert.Contains("异种合成魔兽", swBuildReply.Text);
+
+        var schedDoc2 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(schedPath, Encoding.UTF8))!;
+        var stages2 = schedDoc2["stages"]!.AsArray();
+        Assert.Equal(2, stages2.Count);
+        Assert.Equal("植绒草", stages2[0]!["groupName"]!.GetValue<string>());
+        Assert.Equal("异种合成魔兽", stages2[1]!["groupName"]!.GetValue<string>());
     }
 }

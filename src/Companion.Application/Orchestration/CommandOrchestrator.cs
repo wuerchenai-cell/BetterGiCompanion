@@ -728,13 +728,16 @@ public sealed class CommandOrchestrator
     }
 
     /// <summary>
-    /// 全自动双号/多号免密切换事务（90 秒保护锁 + 关旧游戏 + 清理并写新凭证 + 切换独立断点/排班 + 联动重开原神！）
+    /// 全自动双号/多号免密切换事务（停稳旧任务 + 90 秒保护锁 + 关旧游戏 + 清理并写新凭证 + 切换独立断点 + 联动重开原神！）
+    /// 注意：纯换号（overridePlan == null）默认安全进大世界原地待命，绝不擅自重跑几天前遗留的历史排班！
     /// </summary>
-    public async Task<OperationResult> SwitchAccountFromVaultAsync(string? query, FarmPlan? overridePlan)
+    public async Task<OperationResult> SwitchAccountFromVaultAsync(
+        string? query,
+        FarmPlan? overridePlan,
+        bool autoResumeSavedPlan = false)
     {
         string traceId = NewTraceId();
         await _txLock.WaitAsync().ConfigureAwait(false);
-        IsSwitchingAccount = true;
         try
         {
             var snap = _snapshotProvider();
@@ -782,8 +785,11 @@ public sealed class CommandOrchestrator
                 _vault.SaveCurrentRegistryProfile(prevKey, prevUid, snap.CurrentAccount.Alias);
             }
 
-            // 1. 停旧任务 + 安全关闭旧原神（防止旧进程退出时把旧 Token 回写覆盖新号！）
+            // 1. 先停稳旧任务（在置位 IsSwitchingAccount 前完成，避免状态机被遮蔽成 SwitchingAccount 导致白等 6.5 秒超时！）
             await WaitStopOldTaskGracefullyAsync(snap, traceId).ConfigureAwait(false);
+            IsSwitchingAccount = true;
+
+            // 安全关闭旧原神（防止旧进程退出时把旧 Token 回写覆盖新号！）
             var (hadOld, oldExited) = await _driver.CloseGenshinProcessesSafelyAsync(3000).ConfigureAwait(false);
             if (hadOld && !oldExited)
                 return OperationResult.Fail("旧原神进程未能在 7 秒内退出，为防串号已中止切换。", "GAME_CLOSE_TIMEOUT", traceId);
@@ -818,10 +824,10 @@ public sealed class CommandOrchestrator
             IsInNoAccountStandby = false;
             _resetSessionBaselineCallback?.Invoke();
 
-            // 3. 拉起 BetterGI 联动重开原神并执行目标任务或进大世界待命
+            // 3. 拉起 BetterGI 联动重开原神：仅在用户明确指定了新任务（或显式授权续刷旧排班）时才开刷，纯换号一律原地待命绝不诈尸跑旧排班！
             var planToRun = (overridePlan != null && overridePlan.Stages.Count > 0)
                 ? overridePlan
-                : (savedTargetPlan != null && savedTargetPlan.Stages.Count > 0 ? savedTargetPlan : null);
+                : (autoResumeSavedPlan && savedTargetPlan != null && savedTargetPlan.Stages.Count > 0 ? savedTargetPlan : null);
 
             if (planToRun != null)
             {
@@ -849,7 +855,11 @@ public sealed class CommandOrchestrator
                 if (!dep.Ok) return OperationResult.Fail(dep.Message, dep.ErrorCode, traceId);
                 var act = await ActivateSchedulerAndConfirmAsync(bgiRoot, snap.IsChildSession, $"【{targetLabel}】免密进大世界待命", traceId).ConfigureAwait(false);
                 if (!act.Ok) return act;
-                return OperationResult.Success($"🔄 全自动换号成功 → 【{targetLabel}】！\n• 正在联动重开原神免密进大世界并进入待命，约 20~40 秒后即可直接发指令开刷！", traceId);
+
+                string oldPlanNote = (savedTargetPlan != null && savedTargetPlan.Stages.Count > 0)
+                    ? $"\n• 已安全待命，未自动重跑该号历史排班（{string.Join(" → ", savedTargetPlan.Stages.Select(s => s.GroupName))}），请直接发指令指定新任务！"
+                    : string.Empty;
+                return OperationResult.Success($"🔄 全自动换号成功 → 【{targetLabel}】！\n• 正在联动重开原神免密进大世界并进入待命，约 20~40 秒后即可直接发指令开刷！{oldPlanNote}", traceId);
             }
         }
         finally

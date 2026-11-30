@@ -566,4 +566,57 @@ public sealed class CoreDomainTests
         var useGolem = WeaponMaterialCatalog.FindWeaponsUsingMaterial("魔像禁卫");
         Assert.Contains(useGolem, w => w.Name == "赤月之形");
     }
+
+    [Fact]
+    public void V311_SwitchAccountOrthogonalComposition_WithCharBuildWeaponBuildAndDomain()
+    {
+        // 1. 「换号 养阿罗夏」「换号养阿罗夏」「切号 朋友 养阿罗夏」「切朋友号 养 阿罗夏」全部一步精准解析！
+        foreach (string p in new[] { "换号 养阿罗夏", "换号养阿罗夏", "换号 直接养 阿罗夏" })
+        {
+            var r = IntentPipeline.Parse(p, TestAliases);
+            Assert.Equal(IntentKind.SwitchAccount, r.Primary.Kind);
+            Assert.True(r.Slots.PcTargetSwitchOther);
+            Assert.Equal("阿罗夏", r.Slots.SwitchAccountCharacterQuery);
+        }
+
+        foreach (string p in new[] { "切号 朋友 养阿罗夏", "切朋友号 养 阿罗夏", "给朋友号 养阿罗夏" })
+        {
+            var r = IntentPipeline.Parse(p, TestAliases);
+            Assert.Equal(IntentKind.SwitchAccount, r.Primary.Kind);
+            Assert.Equal("朋友", r.Slots.PcTargetAccountQuery);
+            Assert.Equal("阿罗夏", r.Slots.SwitchAccountCharacterQuery);
+        }
+
+        // 2. 换号 + 养武器（「换号 养 仆人专武」「切朋友号 养雾切」）+ 叠加完后关机
+        var rSwWp = IntentPipeline.Parse("换号 养 仆人专武 刷完关机", TestAliases);
+        Assert.Equal(IntentKind.SwitchAccount, rSwWp.Primary.Kind);
+        Assert.True(rSwWp.Slots.PcTargetSwitchOther);
+        Assert.Equal("赤月之形", rSwWp.Slots.SwitchAccountWeaponQuery);
+        Assert.Equal(PostCompletionPowerAction.Shutdown, rSwWp.Slots.PostPowerAction);
+
+        var rFriendWp = IntentPipeline.Parse("切朋友号 养雾切", TestAliases);
+        Assert.Equal(IntentKind.SwitchAccount, rFriendWp.Primary.Kind);
+        Assert.Equal("朋友", rFriendWp.Slots.PcTargetAccountQuery);
+        Assert.Equal("雾切之回光", rFriendWp.Slots.SwitchAccountWeaponQuery);
+
+        // 3. 换号 + 秘境 / 普通材料
+        var rSwDom = IntentPipeline.Parse("换号 刷 虹灵的净土 4次", TestAliases);
+        Assert.Equal(IntentKind.SwitchAccount, rSwDom.Primary.Kind);
+        Assert.True(rSwDom.Slots.PcTargetSwitchOther);
+        Assert.Equal("虹灵的净土", rSwDom.Slots.FarmTargetQuery);
+        Assert.Equal(4, rSwDom.Slots.TargetCount);
+
+        // 4. 红线回归守卫：纯「换号」「我要上朋友号」「给我刷植绒草」绝不误判！
+        var rPureSw = IntentPipeline.Parse("换号", TestAliases);
+        Assert.Equal(IntentKind.SwitchAccount, rPureSw.Primary.Kind);
+        Assert.True(rPureSw.Slots.PcTargetSwitchOther);
+        Assert.Null(rPureSw.Slots.SwitchAccountActionText);
+
+        var rSelfPlay = IntentPipeline.Parse("我要上朋友号", TestAliases);
+        Assert.Equal(IntentKind.LogoutToNoAccountStandby, rSelfPlay.Primary.Kind);
+
+        var rForMe = IntentPipeline.Parse("给我刷植绒草", TestAliases);
+        Assert.Equal(IntentKind.FarmStart, rForMe.Primary.Kind);
+        Assert.Null(rForMe.Slots.PcTargetAccountQuery);
+    }
 }

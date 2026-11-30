@@ -1118,16 +1118,105 @@ public sealed class NaturalLanguageCommander
     private FarmPlan? ResolvePlanFromSlots(string bgiRoot, ExtractedSlots slots, out string? unresolvedNote)
     {
         unresolvedNote = null;
+        bool standbyAfter = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None;
+
+        // 1. 换号 + 武器全维养成（如「换号 养 仆人专武」「切朋友号 养雾切」）
+        if (!string.IsNullOrWhiteSpace(slots.SwitchAccountWeaponQuery))
+        {
+            var wp = WeaponMaterialCatalog.TryMatchWeapon(slots.SwitchAccountWeaponQuery, allowLooseAlias: true);
+            if (wp == null)
+            {
+                unresolvedNote = $"暂未收录武器「{slots.SwitchAccountWeaponQuery}」的突破材料表，已暂缓切号（可先发「换号」再发具体目标）。";
+                return null;
+            }
+            var wStages = CommandOrchestrator.BuildWeaponStages(bgiRoot, _catalog, wp, out _, out _, out _);
+            if (wStages.Count == 0)
+            {
+                unresolvedNote = $"本机路线库暂未找到武器「{wp.Name}」所需怪物路径且今日武器本未开放，已暂缓切号。";
+                return null;
+            }
+            return new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = standbyAfter, Stages = wStages };
+        }
+
+        // 2. 换号 + 角色全维养成（如「换号 养阿罗夏」「切号 朋友 直接养仆人」）
+        if (!string.IsNullOrWhiteSpace(slots.SwitchAccountCharacterQuery))
+        {
+            var ch = CharacterMaterialCatalog.TryMatchCharacter(slots.SwitchAccountCharacterQuery, allowLooseAlias: true);
+            if (ch == null)
+            {
+                unresolvedNote = $"暂未收录角色「{slots.SwitchAccountCharacterQuery}」的突破材料表，已暂缓切号（可先发「换号」再发「刷 特产名」）。";
+                return null;
+            }
+            var cStages = new List<FarmStage>();
+            var (sp, _) = _catalog.ResolveTarget(bgiRoot, ch.Specialty);
+            var (mo, _) = _catalog.ResolveTarget(bgiRoot, ch.MonsterDrop);
+            if (sp != null) cStages.Add(CommandOrchestrator.CreateStageFromTargetOption(sp));
+            if (mo != null) cStages.Add(CommandOrchestrator.CreateStageFromTargetOption(mo));
+            if (cStages.Count == 0)
+            {
+                unresolvedNote = $"本机路线库暂未找到角色「{ch.Name}」对应的路线（{ch.Specialty}/{ch.MonsterDrop}），已暂缓切号。";
+                return null;
+            }
+            return new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = standbyAfter, Stages = cStages };
+        }
+
+        // 3. 换号 + 多目标连刷（如「换号 刷 慕风蘑菇 和 风车菊」）
+        if (slots.MultiFarmTargets is { Count: >= 2 })
+        {
+            var mStages = new List<FarmStage>();
+            foreach (var seg in slots.MultiFarmTargets.Take(6))
+            {
+                var (ex, cands) = _catalog.ResolveTarget(bgiRoot, seg.TargetQuery);
+                var chosen = ex ?? (cands.Count == 1 ? cands[0] : null);
+                if (chosen != null)
+                    mStages.Add(CommandOrchestrator.CreateStageFromTargetOption(chosen, seg.DurationMinutes, seg.TargetCount));
+            }
+            if (mStages.Count == 0)
+            {
+                unresolvedNote = "未能匹配换号附带的多目标刷取名称，已暂缓切号。";
+                return null;
+            }
+            return new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = standbyAfter, Stages = mStages };
+        }
+
+        // 4. 换号 + 无参独立任务（如「换号 清体力」「换号 钓鱼」）
         if (!string.IsNullOrWhiteSpace(slots.SoloTaskName))
         {
             return new FarmPlan
             {
-                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                StandbyOnComplete = standbyAfter,
                 Stages = new() { new() { GroupName = slots.SoloDisplayName ?? slots.SoloTaskName, TaskKind = FarmTaskKinds.Solo, SoloTaskName = slots.SoloTaskName } }
             };
         }
         if (string.IsNullOrWhiteSpace(slots.FarmTargetQuery)) return null;
 
+        // 5. 换号 + 原神知识图谱（地脉花 / 首领 BOSS / 秘境副本）
+        var kLey = GenshinKnowledgeGraph.ResolveLeyLine(slots.FarmTargetQuery);
+        if (kLey != null)
+        {
+            string ctry = !string.IsNullOrWhiteSpace(slots.LeyLineCountry) ? slots.LeyLineCountry! : kLey.Country;
+            var leyOpt = new TargetOption { GroupName = kLey.DisplayName, SourceKey = $"leyline:{kLey.LeyLineType}", Category = "地脉与首领", EnabledPathingCount = 1 };
+            return new FarmPlan { ResumeFromBreakpoint = false, StandbyOnComplete = standbyAfter, Stages = new() { CommandOrchestrator.CreateStageFromTargetOption(leyOpt, 0, slots.TargetCount, leyLineCountry: ctry) } };
+        }
+        var kBoss = GenshinKnowledgeGraph.ResolveBoss(slots.FarmTargetQuery);
+        if (kBoss != null)
+        {
+            var bossOpt = new TargetOption { GroupName = kBoss.BossName, SourceKey = $"boss:{kBoss.BossName}", Category = "地脉与首领", Region = kBoss.Region, EnabledPathingCount = 1 };
+            return new FarmPlan { ResumeFromBreakpoint = false, StandbyOnComplete = standbyAfter, Stages = new() { CommandOrchestrator.CreateStageFromTargetOption(bossOpt, 0, slots.TargetCount) } };
+        }
+        var (kDom, kSunIdx, kOpenToday, kSchedNote) = GenshinKnowledgeGraph.ResolveDomain(slots.FarmTargetQuery);
+        if (kDom != null)
+        {
+            if (!kOpenToday)
+            {
+                unresolvedNote = $"{kSchedNote}，已暂缓切号。";
+                return null;
+            }
+            var domOpt = new TargetOption { GroupName = kDom.DomainName, SourceKey = $"domain:{kDom.DomainName}", Category = "秘境副本", Region = kDom.Region, EnabledPathingCount = 1 };
+            return new FarmPlan { ResumeFromBreakpoint = false, StandbyOnComplete = standbyAfter, Stages = new() { CommandOrchestrator.CreateStageFromTargetOption(domOpt, 0, slots.TargetCount, sundaySelectedValue: kSunIdx) } };
+        }
+
+        // 6. 换号 + 大世界素材 / 配置组
         var (exact, _) = _catalog.ResolveTarget(bgiRoot, slots.FarmTargetQuery);
         if (exact == null)
         {
@@ -1137,7 +1226,7 @@ public sealed class NaturalLanguageCommander
         return new FarmPlan
         {
             ResumeFromBreakpoint = true,
-            StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+            StandbyOnComplete = standbyAfter,
             Stages = new() { CommandOrchestrator.CreateStageFromTargetOption(exact, slots.DurationMinutes, slots.TargetCount, leyLineCountry: slots.LeyLineCountry) }
         };
     }
@@ -1288,7 +1377,7 @@ public sealed class NaturalLanguageCommander
                "• 设置挖矿队 / 设置打怪队 / 设置采集队 / 设置秘境队 / 设置首领队 / 设置好感队\n" +
                "• 本号有草神 / 本号无草神 / 朋友没草神\n\n" +
                "6. 多账号免密切换与全号巡航\n" +
-               "• 账号 / 换号 / 切号 朋友 刷 植绒草\n" +
+               "• 账号 / 换号（进大世界待命）/ 换号 养阿罗夏 / 切号 朋友 刷 植绒草\n" +
                "• 全号清日常 / 全号清体力 / 全号清日常完后关机 / 取消巡航\n" +
                "• 我要上线 / 空号待命 / 换回我的号\n\n" +
                "7. 流程控制、冷却与电源\n" +

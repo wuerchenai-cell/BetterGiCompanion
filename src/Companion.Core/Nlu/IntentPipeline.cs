@@ -338,14 +338,19 @@ public static partial class IntentPipeline
             intents.Add(new ParsedIntent(IntentKind.QueryWhoUsesMaterial, 0.95, "WhoUsesMaterial", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
-        // 剥离「去养 / 帮我养」中的轻动词前缀以统一识别角色/武器养成
-        string charProbe = Regex.Replace(coreText, @"^(?:去|帮我|给我|继续)?\s*", "");
+        // 剥离「去养 / 帮我养」中的轻动词前缀以统一识别角色/武器养成（同时支持正交前置「换号 / 切号 朋友 / 切朋友号」！）
+        bool hasAccountSwitch = slots.PcTargetSwitchOther || !string.IsNullOrWhiteSpace(slots.PcTargetAccountQuery);
+        string buildBasis = hasAccountSwitch && !string.IsNullOrWhiteSpace(slots.SwitchAccountActionText)
+            ? slots.SwitchAccountActionText!
+            : coreText;
+        string charProbe = Regex.Replace(buildBasis, @"^(?:去|帮我|给我|继续)?\s*", "");
         bool isDirectBuildFarm = charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
                                  charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
                                  charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
                                  charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
                                  (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
-                                 slots.ScheduleMode != DispatchScheduleMode.Default; // 带明确「排队/插队/改刷」即表示直接执行养成编排！
+                                 slots.ScheduleMode != DispatchScheduleMode.Default || // 带明确「排队/插队/改刷」即表示直接执行养成编排！
+                                 hasAccountSwitch; // 「换号 养阿罗夏」「切朋友号 养仆人专武」一步换号并自动执行养成！
         bool hasExplicitWeaponCue = charProbe.Contains("专武", StringComparison.Ordinal) ||
                                     charProbe.Contains("武器", StringComparison.Ordinal) ||
                                     charProbe.StartsWith("强化", StringComparison.Ordinal) ||
@@ -388,7 +393,17 @@ public static partial class IntentPipeline
                 {
                     slots.FarmTargetQuery = wpExplicit.Name;
                     slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
-                    intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.96, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                    if (hasAccountSwitch)
+                    {
+                        slots.SwitchAccountWeaponQuery = wpExplicit.Name;
+                        intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithWeaponBuild", slots));
+                    }
+                    else
+                    {
+                        intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.96, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                    }
+                    if (slots.TimerPauseMinutes.HasValue)
+                        intents.Add(new ParsedIntent(IntentKind.SetTimerPause, 0.94, "TimerPauseWithWeaponBuild", slots));
                     if (slots.PostPowerAction.HasValue)
                         intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithWeaponBuild", slots));
                     return BuildReport(rawInput, text, slots, intents);
@@ -397,18 +412,36 @@ public static partial class IntentPipeline
                 {
                     slots.FarmTargetQuery = strippedBuildTarget;
                     slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
-                    intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.86, "WeaponBuildUnlisted", slots));
+                    if (hasAccountSwitch)
+                    {
+                        slots.SwitchAccountWeaponQuery = strippedBuildTarget;
+                        intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.88, "SwitchAccountWithWeaponBuildUnlisted", slots));
+                    }
+                    else
+                    {
+                        intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.86, "WeaponBuildUnlisted", slots));
+                    }
                     return BuildReport(rawInput, text, slots, intents);
                 }
             }
 
-            // 规则 8b：通用养成词（「养 xxx / 排队养 xxx」）先查角色，未命中再查武器图鉴（如「养 雾切」「排队养赤月之形」「插队 养 护摩」）
+            // 规则 8b：通用养成词（「养 xxx / 排队养 xxx / 换号 养 xxx」）先查角色，未命中再查武器图鉴（如「养 雾切」「换号 养阿罗夏」「换号 养雾切」）
             var ch = CharacterMaterialCatalog.TryMatchCharacter(charProbe, allowLooseAlias: true);
             if (ch != null)
             {
                 slots.FarmTargetQuery = ch.Name;
                 slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
-                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectBuildFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
+                if (hasAccountSwitch)
+                {
+                    slots.SwitchAccountCharacterQuery = ch.Name;
+                    intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithCharBuild", slots));
+                }
+                else
+                {
+                    intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectBuildFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
+                }
+                if (slots.TimerPauseMinutes.HasValue)
+                    intents.Add(new ParsedIntent(IntentKind.SetTimerPause, 0.94, "TimerPauseWithCharBuild", slots));
                 if (slots.PostPowerAction.HasValue)
                     intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithCharBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
@@ -420,7 +453,17 @@ public static partial class IntentPipeline
             {
                 slots.FarmTargetQuery = wpFallback.Name;
                 slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
-                intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.95, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                if (hasAccountSwitch)
+                {
+                    slots.SwitchAccountWeaponQuery = wpFallback.Name;
+                    intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithWeaponBuild", slots));
+                }
+                else
+                {
+                    intents.Add(new ParsedIntent(IntentKind.QueryWeaponBuild, 0.95, isDirectBuildFarm ? "WeaponBuildDirect" : "WeaponBuild", slots));
+                }
+                if (slots.TimerPauseMinutes.HasValue)
+                    intents.Add(new ParsedIntent(IntentKind.SetTimerPause, 0.94, "TimerPauseWithWeaponBuild", slots));
                 if (slots.PostPowerAction.HasValue)
                     intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithWeaponBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
@@ -431,7 +474,15 @@ public static partial class IntentPipeline
             {
                 slots.FarmTargetQuery = strippedBuildTarget;
                 slots.AutoExecuteCharacterBuild = isDirectBuildFarm;
-                intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.85, "CharacterBuildUnlisted", slots));
+                if (hasAccountSwitch)
+                {
+                    slots.SwitchAccountCharacterQuery = strippedBuildTarget;
+                    intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.86, "SwitchAccountWithCharBuildUnlisted", slots));
+                }
+                else
+                {
+                    intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.85, "CharacterBuildUnlisted", slots));
+                }
                 return BuildReport(rawInput, text, slots, intents);
             }
         }
@@ -478,15 +529,18 @@ public static partial class IntentPipeline
             }
             else
             {
+                string farmProbeText = hasAccountSwitch && !string.IsNullOrWhiteSpace(slots.SwitchAccountActionText)
+                    ? slots.SwitchAccountActionText!
+                    : coreText;
                 string? rawFarmTarget = null;
                 if (slots.ScheduleMode != DispatchScheduleMode.Default)
                 {
-                    var fmCore = FarmActionRegex().Match(coreText);
-                    rawFarmTarget = fmCore.Success ? fmCore.Groups[1].Value : coreText;
+                    var fmCore = FarmActionRegex().Match(farmProbeText);
+                    rawFarmTarget = fmCore.Success ? fmCore.Groups[1].Value : farmProbeText;
                 }
                 else
                 {
-                    var firstM = FirstFarmPrefixRegex().Match(coreText);
+                    var firstM = FirstFarmPrefixRegex().Match(farmProbeText);
                     if (firstM.Success)
                     {
                         farmKind = IntentKind.FarmInterrupt;
@@ -494,7 +548,7 @@ public static partial class IntentPipeline
                     }
                     else
                     {
-                        var fm = FarmActionRegex().Match(coreText);
+                        var fm = FarmActionRegex().Match(farmProbeText);
                         if (fm.Success)
                         {
                             rawFarmTarget = fm.Groups[1].Value;

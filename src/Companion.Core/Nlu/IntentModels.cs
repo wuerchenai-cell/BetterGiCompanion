@@ -90,6 +90,12 @@ public sealed class ExtractedSlots
     /// <summary>明确指明让电脑切换去刷的目标账号（如“切朋友号”“你刷另一个” -> 必须带电脑指向词才算，杜绝顶号！）</summary>
     public string? PcTargetAccountQuery { get; set; }
     public bool PcTargetSwitchOther { get; set; }
+    /// <summary>剥离「换号 / 切号 朋友 / 给朋友号」后的附带业务子句（用于支持「换号 养阿罗夏」「切朋友号 养仆人专武」「换号 刷 虹灵的净土 4次」一步直达！）</summary>
+    public string? SwitchAccountActionText { get; set; }
+    /// <summary>换号附带一步直达的角色养成目标</summary>
+    public string? SwitchAccountCharacterQuery { get; set; }
+    /// <summary>换号附带一步直达的武器养成目标</summary>
+    public string? SwitchAccountWeaponQuery { get; set; }
 
     /// <summary>用户自己准备在手机上玩的账号（绝不让电脑登录该号！）</summary>
     public bool UserWantsToPlaySelf { get; set; }

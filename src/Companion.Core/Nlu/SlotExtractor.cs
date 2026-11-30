@@ -316,14 +316,48 @@ public static partial class SlotExtractor
             }
         }
 
-        if (pcSegment.Contains("另一个") || norm is "换号" or "切号" or "切换账号")
+        // 1. 通用「换号 / 切号 / 切换账号 / 换另一个号 / 切另一个号」前缀（支持带空格或不带空格，如「换号 养阿罗夏」「换号养仆人专武」「切号 朋友 刷 虹灵的净土 4次」一步直达！）
+        var genericSwitchM = Regex.Match(pcSegment, @"^(?:换另一个号|切另一个号|换号|切号|切换账号)[\s,，、。:：]*(.*)$");
+        if (genericSwitchM.Success)
+        {
+            string tail = genericSwitchM.Groups[1].Value.Trim();
+            if (string.IsNullOrEmpty(tail))
+            {
+                slots.PcTargetSwitchOther = true;
+                return;
+            }
+
+            // 检查 tail 开头是否指定了具体账号（如「切号 朋友 养阿罗夏」「切号朋友刷植绒草」「换号 2 刷水晶块」）
+            var firstTokM = Regex.Match(tail, @"^(\d{1,2}|[^\s，,。刷采打去跑养]+)\s*(.*)$");
+            if (firstTokM.Success)
+            {
+                string tok = firstTokM.Groups[1].Value.Trim();
+                string cleanTok = tok.Replace("的号", "").Replace("号", "").Trim();
+                string restAfterAcc = firstTokM.Groups[2].Value.Trim(' ', '，', ',', '、', '。');
+                if (TryMatchExplicitAccountToken(tok, cleanTok, knownAliases, out string? accQ))
+                {
+                    slots.PcTargetAccountQuery = accQ;
+                    if (!string.IsNullOrWhiteSpace(restAfterAcc))
+                        slots.SwitchAccountActionText = restAfterAcc;
+                    return;
+                }
+            }
+
+            // tail 不是账号名而是直接跟了业务动作（如「换号 养阿罗夏」「换号养仆人专武」「换号 刷 慕风蘑菇」）-> 切换另一个号并直接执行 tail！
+            slots.PcTargetSwitchOther = true;
+            slots.SwitchAccountActionText = tail;
+            return;
+        }
+
+        if (pcSegment.Contains("另一个"))
         {
             slots.PcTargetSwitchOther = true;
             return;
         }
 
-        // “切到/换到 X” 仅在 X 匹配已知账号别名、含「号」字或为「自己/我的/朋友」时才算换号（Bug-26 修复：「切到植绒草」「给我刷植绒草」绝不算换号！）
-        var switchToM = Regex.Match(pcSegment, @"(?:切号|换号|切到|换到|切回|切换到|登录|给|用|上)\s*(\d{1,2}|[^\s，,。刷采打去跑]+)");
+        // 2. “切到/换到/给/切XX号” 仅在目标匹配已知账号别名、含「号」字或为「自己/我的/朋友」时才算换号（Bug-26 修复：「切到植绒草」「给我刷植绒草」绝不算换号；「换回我的号」交由 UserFinishedPlaying 处理！）
+        if (slots.UserFinishedPlaying) return;
+        var switchToM = Regex.Match(pcSegment, @"(?:切号|换号|切到|换到|切回|切换到|登录|给|用|上|切(?!回)(?=[^\s，,。]{1,8}号)|换(?!回)(?=[^\s，,。]{1,8}号))\s*(\d{1,2}|[^\s，,。刷采打去跑养]+)");
         if (switchToM.Success && (hasPcDirectSwitchClause || pcSegment.Contains("号")))
         {
             string fullMatch = switchToM.Value;
@@ -335,31 +369,47 @@ public static partial class SlotExtractor
             {
                 return;
             }
-            if (int.TryParse(cleanedCand, out int idxNum) && idxNum >= 1 && idxNum <= 10)
+            if (TryMatchExplicitAccountToken(cand, cleanedCand, knownAliases, out string? matchedAcc))
             {
-                slots.PcTargetAccountQuery = cleanedCand;
-                return;
-            }
-            if (cleanedCand is "我" or "我的" or "自己")
-            {
-                slots.PcTargetAccountQuery = "自己";
-                return;
-            }
-            var matchedAlias = knownAliases.FirstOrDefault(a =>
-                !string.IsNullOrWhiteSpace(a) &&
-                (string.Equals(a, cleanedCand, StringComparison.OrdinalIgnoreCase) ||
-                 cleanedCand.Contains(a, StringComparison.OrdinalIgnoreCase)));
-            if (matchedAlias != null)
-            {
-                slots.PcTargetAccountQuery = matchedAlias;
-                return;
-            }
-            if (cand.EndsWith("号") && cleanedCand.Length >= 1 && cleanedCand.Length <= 8 &&
-                cleanedCand is not ("空" or "另一个" or "换" or "切"))
-            {
-                slots.PcTargetAccountQuery = cleanedCand;
+                slots.PcTargetAccountQuery = matchedAcc;
+                string remainder = pcSegment[(switchToM.Index + switchToM.Length)..].Trim(' ', '，', ',', '、', '。');
+                if (!string.IsNullOrWhiteSpace(remainder))
+                    slots.SwitchAccountActionText = remainder;
             }
         }
+    }
+
+    private static bool TryMatchExplicitAccountToken(string rawCand, string cleanedCand, IReadOnlyList<string> knownAliases, out string? matchedAccount)
+    {
+        matchedAccount = null;
+        if (string.IsNullOrWhiteSpace(cleanedCand)) return false;
+
+        if (int.TryParse(cleanedCand, out int idxNum) && idxNum >= 1 && idxNum <= 10)
+        {
+            matchedAccount = cleanedCand;
+            return true;
+        }
+        if (cleanedCand is "我" or "我的" or "自己")
+        {
+            matchedAccount = "自己";
+            return true;
+        }
+        var matchedAlias = knownAliases.FirstOrDefault(a =>
+            !string.IsNullOrWhiteSpace(a) &&
+            (string.Equals(a, cleanedCand, StringComparison.OrdinalIgnoreCase) ||
+             cleanedCand.Contains(a, StringComparison.OrdinalIgnoreCase)));
+        if (matchedAlias != null)
+        {
+            matchedAccount = matchedAlias;
+            return true;
+        }
+        if (rawCand.EndsWith("号") && cleanedCand.Length >= 1 && cleanedCand.Length <= 8 &&
+            cleanedCand is not ("空" or "另一个" or "换" or "切"))
+        {
+            matchedAccount = cleanedCand;
+            return true;
+        }
+        return false;
     }
 
     /// <summary>
