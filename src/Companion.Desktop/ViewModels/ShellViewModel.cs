@@ -92,7 +92,7 @@ public sealed partial class ShellViewModel : ObservableObject
         TopPhaseSoft = PhaseVisualHelper.GetPhaseSoftBackground(s.Phase);
 
         Dashboard.UpdateFromSnapshot(s);
-        Scheduler.UpdateCurrentAccount(s.CurrentAccount);
+        Scheduler.UpdateFromSnapshot(s);
         Accounts.UpdateFromSnapshot(s);
     }
 

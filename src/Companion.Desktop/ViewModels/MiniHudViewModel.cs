@@ -54,6 +54,8 @@ public sealed partial class MiniHudViewModel : ObservableObject
     [ObservableProperty] private bool _isBgiOffline;
     [ObservableProperty] private bool _hasQueueBadge;
     [ObservableProperty] private string _queueBadgeText = string.Empty;
+    [ObservableProperty] private bool _hasLiveQueueLine;
+    [ObservableProperty] private string _liveQueueLineText = string.Empty;
     [ObservableProperty] private string _accountBadgeText = "默认账号";
     [ObservableProperty] private string _qqBadgeText = "QQ 离线";
     [ObservableProperty] private bool _isQqConnected;
@@ -304,11 +306,23 @@ public sealed partial class MiniHudViewModel : ObservableObject
             PauseButtonText = "暂停";
         }
 
-        // 2. 排班/插队徽章
+        // 2. 排班/插队/待生效队列徽章与明细行（0 延迟同步 QQ 排队指令！）
+        var upcoming = s.EffectiveUpcomingGroups;
+        int pendCnt = s.PendingEngineCommands.Count;
         if (s.SchedulerIsInterrupted)
         {
             HasQueueBadge = true;
-            QueueBadgeText = $"插队 ({s.SchedulerInterruptDepth})";
+            QueueBadgeText = upcoming.Count > 0 ? $"插队 · 队列+{upcoming.Count}" : $"插队 ({s.SchedulerInterruptDepth})";
+        }
+        else if (upcoming.Count > 0)
+        {
+            HasQueueBadge = true;
+            QueueBadgeText = pendCnt > 0 ? $"队列 +{upcoming.Count} (含待生效)" : $"排队 +{upcoming.Count}";
+        }
+        else if (pendCnt > 0)
+        {
+            HasQueueBadge = true;
+            QueueBadgeText = $"待生效 ({pendCnt})";
         }
         else if (s.Phase == SessionRunPhase.RunningScheduler && s.SchedulerTotalStages > 0)
         {
@@ -324,6 +338,27 @@ public sealed partial class MiniHudViewModel : ObservableObject
         {
             HasQueueBadge = false;
             QueueBadgeText = string.Empty;
+        }
+
+        if (upcoming.Count > 0)
+        {
+            HasLiveQueueLine = true;
+            LiveQueueLineText = "后续排队：" + string.Join(" → ", upcoming);
+        }
+        else if (pendCnt > 0)
+        {
+            HasLiveQueueLine = true;
+            LiveQueueLineText = "待生效：" + string.Join("；", s.PendingEngineCommands.Select(c => c.Summary));
+        }
+        else if (s.SchedulerIsInterrupted && !string.IsNullOrWhiteSpace(s.SchedulerSuspendedSummary))
+        {
+            HasLiveQueueLine = true;
+            LiveQueueLineText = $"挂起原任务：{s.SchedulerSuspendedSummary}";
+        }
+        else
+        {
+            HasLiveQueueLine = false;
+            LiveQueueLineText = string.Empty;
         }
 
         // 3. 详细进度与战斗方案

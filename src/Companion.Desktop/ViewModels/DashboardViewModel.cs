@@ -10,13 +10,19 @@ using Companion.Application.Diagnostics;
 using Companion.Application.Orchestration;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
+using Companion.Core.Scheduling;
 using Companion.Core.StateMachine;
 using Companion.Infrastructure.BetterGi;
 
 namespace Companion.Desktop.ViewModels;
 
 /// <summary>
-/// 页面 1：萌新友好首页（开箱一键配置 + 3 大直觉场景入口 + 实时进度控台 + 高清材料收获墙）
+/// 实时运行队列单项视图模型（支持在概览页与任务排班页一键单项移除）
+/// </summary>
+public sealed record LiveQueueItemView(int Index, string DisplayIndex, string GroupName);
+
+/// <summary>
+/// 页面 1：运行概览（开箱初始化引导 + 3 大快捷入口 + 实时任务与队列白盒控台 + 收获明细 + QQ/系统实时动态流）
 /// </summary>
 public sealed partial class DashboardViewModel : ObservableObject
 {
@@ -30,6 +36,8 @@ public sealed partial class DashboardViewModel : ObservableObject
     private string _lastSessionLootFp = string.Empty;
     private string _lastTodayLootFp = string.Empty;
     private string _lastEventsFp = string.Empty;
+    private string _lastLiveQueueFp = string.Empty;
+    private string _lastPendingCmdFp = string.Empty;
     private DateTime _lastLibInspectAt = DateTime.MinValue;
     private bool _cachedNeedsPathingSync;
     private bool _checkedSetupOnce;
@@ -53,6 +61,14 @@ public sealed partial class DashboardViewModel : ObservableObject
     [ObservableProperty] private bool _hasFeedback;
     [ObservableProperty] private string _queueSummaryText = string.Empty;
     [ObservableProperty] private bool _hasQueueSummary;
+    [ObservableProperty] private bool _hasLivePipelineBox;
+    [ObservableProperty] private bool _hasLiveQueueItems;
+    [ObservableProperty] private bool _hasPendingCommands;
+    [ObservableProperty] private bool _hasSuspendedStack;
+    [ObservableProperty] private string _suspendedStackText = string.Empty;
+    [ObservableProperty] private bool _hasReservationSummary;
+    [ObservableProperty] private string _reservationSummaryText = string.Empty;
+    [ObservableProperty] private bool _hasRecentEvents;
     [ObservableProperty] private bool _isArmPauseEnabled;
     [ObservableProperty] private bool _isSessionLootEmpty = true;
     [ObservableProperty] private bool _isTodayLootEmpty = true;
@@ -70,6 +86,8 @@ public sealed partial class DashboardViewModel : ObservableObject
     public ObservableCollection<LootEntry> SessionLootItems { get; } = new();
     public ObservableCollection<LootEntry> TodayLootItems { get; } = new();
     public ObservableCollection<AuditEvent> RecentEvents { get; } = new();
+    public ObservableCollection<LiveQueueItemView> LiveQueuedItems { get; } = new();
+    public ObservableCollection<PendingEngineCommand> LivePendingCommands { get; } = new();
 
     public DashboardViewModel(
         CommandOrchestrator orchestrator,
@@ -118,14 +136,67 @@ public sealed partial class DashboardViewModel : ObservableObject
         PauseBtnLabel = s.Phase == SessionRunPhase.Paused ? "继续任务" : "暂停任务";
         IsArmPauseEnabled = _orchestrator.ArmPauseAfterCurrent;
 
-        if (s.SchedulerQueuedGroups.Count > 0)
+        // 实时白盒同步：已生效排队 + 插队冻结栈 + 待生效热命令（0ms 与 QQ 指令完全同步！）
+        string liveQfp = string.Join("|", s.SchedulerQueuedGroups);
+        if (!string.Equals(liveQfp, _lastLiveQueueFp, StringComparison.Ordinal))
         {
-            QueueSummaryText = $"接下来还会继续刷：" + string.Join(" → ", s.SchedulerQueuedGroups);
+            _lastLiveQueueFp = liveQfp;
+            LiveQueuedItems.Clear();
+            for (int i = 0; i < s.SchedulerQueuedGroups.Count; i++)
+                LiveQueuedItems.Add(new LiveQueueItemView(i, $"#{i + 1}", s.SchedulerQueuedGroups[i]));
+        }
+        HasLiveQueueItems = LiveQueuedItems.Count > 0;
+
+        string pendFp = string.Join("|", s.PendingEngineCommands.Select(c => $"{c.Seq}:{c.Summary}"));
+        if (!string.Equals(pendFp, _lastPendingCmdFp, StringComparison.Ordinal))
+        {
+            _lastPendingCmdFp = pendFp;
+            LivePendingCommands.Clear();
+            foreach (var c in s.PendingEngineCommands) LivePendingCommands.Add(c);
+        }
+        HasPendingCommands = LivePendingCommands.Count > 0;
+
+        if (s.SchedulerSuspendedStack.Count > 0)
+        {
+            SuspendedStackText = string.Join(" → ", s.SchedulerSuspendedStack);
+            HasSuspendedStack = true;
+        }
+        else if (s.SchedulerIsInterrupted && !string.IsNullOrWhiteSpace(s.SchedulerSuspendedSummary))
+        {
+            SuspendedStackText = s.SchedulerSuspendedSummary;
+            HasSuspendedStack = true;
+        }
+        else
+        {
+            SuspendedStackText = string.Empty;
+            HasSuspendedStack = false;
+        }
+
+        var resParts = new List<string>();
+        if (_orchestrator.ArmPauseAfterCurrent) resParts.Add("本条路线跑完自动暂停");
+        if (_orchestrator.TimerPauseDeadline.HasValue)
+        {
+            int remMin = Math.Max(1, (int)Math.Ceiling((_orchestrator.TimerPauseDeadline.Value - DateTime.Now).TotalMinutes));
+            resParts.Add($"约 {remMin} 分钟后自动暂停");
+        }
+        if (_orchestrator.PendingPowerAction != PostCompletionPowerAction.None)
+            resParts.Add(_orchestrator.PendingPowerAction == PostCompletionPowerAction.Shutdown ? "全部刷完自动关机" : "全部刷完自动休眠");
+        if (_orchestrator.IsAutopilotRunning && !string.IsNullOrWhiteSpace(_orchestrator.AutopilotStatusText))
+            resParts.Add(_orchestrator.AutopilotStatusText);
+        ReservationSummaryText = resParts.Count > 0 ? "预约动作：" + string.Join(" · ", resParts) : string.Empty;
+        HasReservationSummary = resParts.Count > 0;
+
+        HasLivePipelineBox = HasLiveQueueItems || HasPendingCommands || HasSuspendedStack || HasReservationSummary;
+
+        var upcoming = s.EffectiveUpcomingGroups;
+        if (upcoming.Count > 0)
+        {
+            QueueSummaryText = $"后续排班（{upcoming.Count}项）：" + string.Join(" → ", upcoming);
             HasQueueSummary = true;
         }
-        else if (s.SchedulerIsInterrupted)
+        else if (HasSuspendedStack)
         {
-            QueueSummaryText = $"已临时暂停原任务（稍后自动接着刷）：{s.SchedulerSuspendedSummary}";
+            QueueSummaryText = $"已冻结原任务（插队后自动恢复）：{SuspendedStackText}";
             HasQueueSummary = true;
         }
         else
@@ -183,7 +254,7 @@ public sealed partial class DashboardViewModel : ObservableObject
             foreach (var l in todayTop) TodayLootItems.Add(l);
         }
 
-        var evs = _logger.GetRecentEvents(20);
+        var evs = _logger.GetRecentEvents(12).Reverse().ToList();
         string evFp = string.Join(";", evs.Select(e => $"{e.TimeText}:{e.Category}:{e.TraceId}:{e.Message}"));
         if (!string.Equals(evFp, _lastEventsFp, StringComparison.Ordinal))
         {
@@ -191,6 +262,7 @@ public sealed partial class DashboardViewModel : ObservableObject
             RecentEvents.Clear();
             foreach (var ev in evs) RecentEvents.Add(ev);
         }
+        HasRecentEvents = RecentEvents.Count > 0;
     }
 
     public void ShowExternalFeedback(string msg) => SetFeedback(msg);
@@ -296,6 +368,19 @@ public sealed partial class DashboardViewModel : ObservableObject
 
     [RelayCommand]
     private void UndoLastCommand() => SetFeedback(_orchestrator.UndoLastCommand().Message);
+
+    [RelayCommand]
+    private void RemoveLiveQueueItem(LiveQueueItemView? item)
+    {
+        if (item == null) return;
+        SetFeedback(_orchestrator.RemoveQueueAt(item.Index).Message);
+    }
+
+    [RelayCommand]
+    private void ClearLiveQueue() => SetFeedback(_orchestrator.ClearQueue().Message);
+
+    [RelayCommand]
+    private void ResumeSuspendedStack() => SetFeedback(_orchestrator.ResumeInterruptedStack().Message);
 
     [RelayCommand]
     private async Task LaunchOneDragonAsync() => SetFeedback((await _orchestrator.LaunchOneDragonAsync()).Message);

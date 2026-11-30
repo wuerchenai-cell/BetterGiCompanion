@@ -619,4 +619,36 @@ public sealed class CoreDomainTests
         Assert.Equal(IntentKind.FarmStart, rForMe.Primary.Kind);
         Assert.Null(rForMe.Slots.PcTargetAccountQuery);
     }
+
+    [Fact]
+    public void V320_QueryQueueIntents_AndEffectiveUpcomingGroups()
+    {
+        // 1. 各类查排队口语均精准识别为 QueryQueue
+        foreach (string phrase in new[] { "队列", "查排队", "查队列", "排队状态", "排队列表", "后面刷什么", "还有什么任务", "排队" })
+        {
+            var r = IntentPipeline.Parse(phrase, TestAliases, hasFreshPendingContext: false);
+            Assert.Equal(IntentKind.QueryQueue, r.Primary.Kind);
+        }
+
+        // 2. 有待确认上下文时发「排队」仍走防冲撞排队确认（绝不误改成查队列）
+        var rConfirm = IntentPipeline.Parse("排队", TestAliases, hasFreshPendingContext: true);
+        Assert.Equal(IntentKind.ConfirmPending, rConfirm.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Enqueue, rConfirm.Slots.ScheduleMode);
+
+        // 3. EffectiveUpcomingGroups 0 延迟融合已入队与待生效热命令
+        var snap = new SessionSnapshot
+        {
+            SchedulerQueuedGroups = new[] { "异种合成魔兽" },
+            PendingEngineCommands = new[]
+            {
+                new PendingEngineCommand(101, "ENQUEUE", "排队接力：遗迹守卫", "17:25:00", new[] { "遗迹守卫" }),
+                new PendingEngineCommand(102, "INTERRUPT", "插队优先：慕风蘑菇", "17:25:05", new[] { "慕风蘑菇" })
+            }
+        };
+        var merged = snap.EffectiveUpcomingGroups;
+        Assert.Equal(3, merged.Count);
+        Assert.Contains("⚡慕风蘑菇 (待插队)", merged[0]);
+        Assert.Equal("异种合成魔兽", merged[1]);
+        Assert.Equal("遗迹守卫 (待生效)", merged[2]);
+    }
 }

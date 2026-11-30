@@ -29,6 +29,11 @@ public sealed partial class SchedulerViewModel : ObservableObject
 
     private List<TargetOption> _allTargets = new();
     private bool _planLoadedOnce;
+    private DateTime _lastLoadedPlanWriteUtc = DateTime.MinValue;
+    private bool _hasLocalDraftEdits;
+    private string _lastPrefFp = string.Empty;
+    private string _lastLiveQueueFp = string.Empty;
+    private string _lastPendingCmdFp = string.Empty;
 
     [ObservableProperty] private string _searchKeyword = string.Empty;
     [ObservableProperty] private string _selectedCategory = "全部";
@@ -105,8 +110,18 @@ public sealed partial class SchedulerViewModel : ObservableObject
     };
     public IReadOnlyList<WorkflowPreset> Presets => BuiltInWorkflowPresets.All;
 
+    // 当前引擎实时执行与排队白盒状态（0 延迟同步 QQ 远程指令与 BetterGI 运行态！）
+    [ObservableProperty] private bool _hasLiveEnginePanel;
+    [ObservableProperty] private string _liveActiveTaskSummary = string.Empty;
+    [ObservableProperty] private bool _hasLiveQueueItems;
+    [ObservableProperty] private bool _hasLivePendingCommands;
+    [ObservableProperty] private bool _hasLiveSuspendedStack;
+    [ObservableProperty] private string _liveSuspendedText = string.Empty;
+
     public ObservableCollection<TargetOption> FilteredTargets { get; } = new();
     public ObservableCollection<FarmStage> PlannedStages { get; } = new();
+    public ObservableCollection<LiveQueueItemView> LiveQueuedItems { get; } = new();
+    public ObservableCollection<PendingEngineCommand> LivePendingCommands { get; } = new();
     public ObservableCollection<ScriptGroupStrategyInfo> GroupStrategies { get; } = new();
     public ObservableCollection<string> AvailableCombatStrategies { get; } = new();
 
@@ -203,6 +218,72 @@ public sealed partial class SchedulerViewModel : ObservableObject
         SyncCurrentAccountPreference(force: true);
     }
 
+    public void UpdateFromSnapshot(Companion.Core.StateMachine.SessionSnapshot s)
+    {
+        UpdateCurrentAccount(s.CurrentAccount);
+
+        // 1. 同步引擎实时执行任务、已生效后续排队、插队冻结与刚下发待生效热命令（QQ 指令 0.75s 内直达本页！）
+        string liveQfp = string.Join("|", s.SchedulerQueuedGroups);
+        if (!string.Equals(liveQfp, _lastLiveQueueFp, StringComparison.Ordinal))
+        {
+            _lastLiveQueueFp = liveQfp;
+            LiveQueuedItems.Clear();
+            for (int i = 0; i < s.SchedulerQueuedGroups.Count; i++)
+                LiveQueuedItems.Add(new LiveQueueItemView(i, $"#{i + 1}", s.SchedulerQueuedGroups[i]));
+        }
+        HasLiveQueueItems = LiveQueuedItems.Count > 0;
+
+        string pendFp = string.Join("|", s.PendingEngineCommands.Select(c => $"{c.Seq}:{c.Summary}"));
+        if (!string.Equals(pendFp, _lastPendingCmdFp, StringComparison.Ordinal))
+        {
+            _lastPendingCmdFp = pendFp;
+            LivePendingCommands.Clear();
+            foreach (var c in s.PendingEngineCommands) LivePendingCommands.Add(c);
+        }
+        HasLivePendingCommands = LivePendingCommands.Count > 0;
+
+        HasLiveSuspendedStack = s.SchedulerSuspendedStack.Count > 0 || (s.SchedulerIsInterrupted && !string.IsNullOrWhiteSpace(s.SchedulerSuspendedSummary));
+        LiveSuspendedText = s.SchedulerSuspendedStack.Count > 0
+            ? string.Join(" → ", s.SchedulerSuspendedStack)
+            : s.SchedulerSuspendedSummary;
+
+        if (s.IsActivelyWorking)
+        {
+            string prog = s.TotalTasks > 0 ? $"（{s.CompletedTasks}/{s.TotalTasks}）" : string.Empty;
+            LiveActiveTaskSummary = $"正在执行：{s.GroupName}{prog}";
+        }
+        else
+        {
+            LiveActiveTaskSummary = $"当前状态：{s.PhaseDisplayName}";
+        }
+        HasLiveEnginePanel = s.IsActivelyWorking || HasLiveQueueItems || HasLivePendingCommands || HasLiveSuspendedStack;
+
+        // 2. 监听 QQ 端或换号对本号 6 场景队伍/草神偏好的实时改动，自动刷新摘要与配置！
+        string key = string.IsNullOrWhiteSpace(s.CurrentAccount.AccountKey) ? "default" : s.CurrentAccount.AccountKey;
+        var pref = _settings.Current.TryGetAccountPreference(key);
+        string prefFp = $"{key}|{pref?.HasNahida}|{pref?.MiningPartyName}|{pref?.CombatPartyName}|{pref?.GatherPartyName}|{pref?.DomainPartyName}|{pref?.BossPartyName}|{pref?.FriendshipPartyName}";
+        if (!string.Equals(prefFp, _lastPrefFp, StringComparison.Ordinal))
+        {
+            _lastPrefFp = prefFp;
+            SyncCurrentAccountPreference(force: true);
+        }
+
+        // 3. 若磁盘 hud_schedule_plan.json 被 QQ 远程指令或换号更新（且用户没有未启动的本地手动草稿改动），自动同步右侧队列！
+        try
+        {
+            string planPath = Path.Combine(_settings.DataDirectory, "hud_schedule_plan.json");
+            if (File.Exists(planPath))
+            {
+                DateTime wt = File.GetLastWriteTimeUtc(planPath);
+                if (wt > _lastLoadedPlanWriteUtc && !_hasLocalDraftEdits)
+                {
+                    LoadSavedPlanIfPresent();
+                }
+            }
+        }
+        catch { }
+    }
+
     public void UpdateCurrentAccount(Companion.Core.Accounts.AccountDisplayInfo account)
     {
         string key = string.IsNullOrWhiteSpace(account.AccountKey) ? "default" : account.AccountKey;
@@ -285,14 +366,37 @@ public sealed partial class SchedulerViewModel : ObservableObject
         {
             string planPath = Path.Combine(_settings.DataDirectory, "hud_schedule_plan.json");
             if (!File.Exists(planPath)) return;
+            _lastLoadedPlanWriteUtc = File.GetLastWriteTimeUtc(planPath);
             var plan = JsonSerializer.Deserialize<FarmPlan>(File.ReadAllText(planPath, Encoding.UTF8));
             if (plan == null) return;
             ResumeFromBreakpoint = plan.ResumeFromBreakpoint;
             StandbyOnComplete = plan.StandbyOnComplete;
             PlannedStages.Clear();
             foreach (var st in plan.Stages) PlannedStages.Add(st);
+            _hasLocalDraftEdits = false;
         }
         catch { }
+    }
+
+    [RelayCommand]
+    private void RemoveLiveQueueItem(LiveQueueItemView? item)
+    {
+        if (item == null) return;
+        Notify(_orchestrator.RemoveQueueAt(item.Index).Message);
+    }
+
+    [RelayCommand]
+    private void ClearLiveQueue() => Notify(_orchestrator.ClearQueue().Message);
+
+    [RelayCommand]
+    private void UndoLastPendingEngineCommand() => Notify(_orchestrator.UndoLastCommand().Message);
+
+    [RelayCommand]
+    private void ReloadPlanFromDisk()
+    {
+        _hasLocalDraftEdits = false;
+        LoadSavedPlanIfPresent();
+        Notify("已从当前最新排班同步右侧列表。");
     }
 
     private void ApplyFilter()
@@ -398,6 +502,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
                 return;
             }
             foreach (var st in stages) PlannedStages.Add(st);
+            _hasLocalDraftEdits = true;
             string chain = string.Join(" → ", stages.Select(s => s.GroupName));
             Notify(openToday
                 ? $"已为武器【{wp.Name}】展开并加入 {stages.Count} 段排班：{chain}"
@@ -405,17 +510,26 @@ public sealed partial class SchedulerViewModel : ObservableObject
             return;
         }
         PlannedStages.Add(CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName));
+        _hasLocalDraftEdits = true;
         Notify($"已加入排班队列：【{SelectedTarget.GroupName}】");
     }
 
     [RelayCommand]
     private void RemoveStage(FarmStage? stage)
     {
-        if (stage != null) PlannedStages.Remove(stage);
+        if (stage != null)
+        {
+            PlannedStages.Remove(stage);
+            _hasLocalDraftEdits = true;
+        }
     }
 
     [RelayCommand]
-    private void ClearPlannedStages() => PlannedStages.Clear();
+    private void ClearPlannedStages()
+    {
+        PlannedStages.Clear();
+        _hasLocalDraftEdits = true;
+    }
 
     [RelayCommand]
     private async Task StartPlannedScheduleAsync()
@@ -432,6 +546,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
         };
         Notify("正在派发排班计划...");
         var r = await _orchestrator.DispatchFarmPlanAsync(plan);
+        if (r.Ok) _hasLocalDraftEdits = false;
         Notify(r.Message);
     }
 

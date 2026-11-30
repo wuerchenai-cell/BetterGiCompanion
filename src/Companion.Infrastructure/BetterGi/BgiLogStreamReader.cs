@@ -253,6 +253,11 @@ public sealed partial class BgiLogStreamReader
 
         bool isActivelyWorking = phase is SessionRunPhase.RunningNormalGroup or SessionRunPhase.RunningScheduler;
         bool isSchedPhase = phase is SessionRunPhase.RunningScheduler or SessionRunPhase.StandbyReady or SessionRunPhase.GateStandby;
+        bool rtActiveForQueue = rt != null && !string.Equals(rt.Mode, "cancelled", StringComparison.OrdinalIgnoreCase) && !string.Equals(rt.Mode, "done", StringComparison.OrdinalIgnoreCase);
+        bool showSchedQueue = isSchedPhase || (phase == SessionRunPhase.Paused && _logSaysSchedulerActive && rtActiveForQueue);
+        IReadOnlyList<PendingEngineCommand> pendingCmds = showSchedQueue && _bridge != null
+            ? _bridge.ReadPendingCommands(bgiRoot, rt?.LastHandledCmdSeq ?? 0)
+            : Array.Empty<PendingEngineCommand>();
 
         // 停滞秒数与卡死次数严格受显式状态机约束：非作业态（如 StandbyReady / GateStandby / Paused）一律归零！
         double stallSeconds = isActivelyWorking && _lastActivityTime.HasValue
@@ -349,10 +354,12 @@ public sealed partial class BgiLogStreamReader
             SchedulerLimitMinutes = _schedLimitMin,
             SchedulerStageStartTime = _schedStageStartTime,
             SchedulerNextHint = _schedNextHint,
-            SchedulerIsInterrupted = isSchedPhase && (_schedIsInterrupt || (rt?.ActiveIsInterrupt ?? false)),
-            SchedulerInterruptDepth = isSchedPhase ? Math.Max(_schedInterruptDepth, rt?.InterruptDepth ?? 0) : 0,
-            SchedulerSuspendedSummary = isSchedPhase ? (!string.IsNullOrWhiteSpace(rt?.SuspendedSummary) ? rt!.SuspendedSummary : _schedSuspendedSummary) : string.Empty,
-            SchedulerQueuedGroups = rt?.QueuedGroups ?? new List<string>(),
+            SchedulerIsInterrupted = showSchedQueue && (_schedIsInterrupt || (rt?.ActiveIsInterrupt ?? false)),
+            SchedulerInterruptDepth = showSchedQueue ? Math.Max(_schedInterruptDepth, rt?.InterruptDepth ?? 0) : 0,
+            SchedulerSuspendedSummary = showSchedQueue ? (!string.IsNullOrWhiteSpace(rt?.SuspendedSummary) ? rt!.SuspendedSummary : _schedSuspendedSummary) : string.Empty,
+            SchedulerSuspendedStack = showSchedQueue && rt?.SuspendedStack != null ? rt.SuspendedStack : Array.Empty<string>(),
+            SchedulerQueuedGroups = showSchedQueue && rt?.QueuedGroups != null ? rt.QueuedGroups : Array.Empty<string>(),
+            PendingEngineCommands = pendingCmds,
             ActiveTriggers = rt?.ActiveTriggers ?? new List<string>(),
             SessionStartTime = _sessionStartTime,
             LastActivityTime = _lastActivityTime,

@@ -178,7 +178,16 @@ public partial class App : System.Windows.Application
         };
 
         _qqBot.StatusChanged += () => Dispatcher.BeginInvoke(() => shellVm.RemoteBot.RefreshBotStatus());
-        _qqBot.RemoteCommandHandled += log => Dispatcher.BeginInvoke(() => shellVm.RemoteBot.AppendCommandLog(log));
+        _qqBot.RemoteCommandHandled += log => Dispatcher.BeginInvoke(() =>
+        {
+            shellVm.RemoteBot.AppendCommandLog(log);
+            string firstLine = (log ?? string.Empty).Split('\n')[0].Trim();
+            if (!string.IsNullOrWhiteSpace(firstLine))
+            {
+                if (firstLine.Length > 48) firstLine = firstLine[..48] + "...";
+                miniVm.ShowToast($"QQ 远程：{firstLine}", 5);
+            }
+        });
 
         _monitor.Start(750);
         if (settingsStore.Current.EnableQqRemoteControl)

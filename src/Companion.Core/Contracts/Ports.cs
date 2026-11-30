@@ -202,6 +202,7 @@ public interface ISchedulerEngineBridge
     OperationResult EnqueueCommand(string bgiRoot, Dictionary<string, object> command);
     OperationResult<string> UndoLastPendingCommand(string bgiRoot);
     SchedulerRuntimeState? ReadRuntimeState(string bgiRoot);
+    IReadOnlyList<PendingEngineCommand> ReadPendingCommands(string bgiRoot, long lastHandledCmdSeq);
     void SaveSingleGroupBreakpoint(string bgiRoot, string groupName, int completedIdx);
     OperationResult ClearBreakpoints(string bgiRoot);
     (bool LinkedStartEnabled, bool AutoEnterEnabled) ReadLinkedStartStatus(string bgiRoot);

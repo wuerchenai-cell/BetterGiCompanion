@@ -39,6 +39,7 @@ public enum IntentKind
     QueryCombatStrategy,
     RunHealthDiagnostics,
     BrowseCatalog,
+    QueryQueue,
     RemoveQueueAt,
     ClearQueue,
     QueryAccountWho,

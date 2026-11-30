@@ -1706,4 +1706,65 @@ public sealed class ApplicationIntegrationTests : IDisposable
         Assert.Equal("植绒草", stages2[0]!["groupName"]!.GetValue<string>());
         Assert.Equal("异种合成魔兽", stages2[1]!["groupName"]!.GetValue<string>());
     }
+
+    // ==================== 事故 AE（v3.2.0 全链路白盒透明：0 延迟透视待生效热命令 + QQ 查队列/状态联动 + 撤回同步） ====================
+    [Fact]
+    public async Task IncidentAE_V320_WhiteBoxQueueVisibility_PendingCommands_AndStatusReport()
+    {
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+
+        // 模拟排班引擎正在运行「植绒草」，且引擎已消费的后续排队为「异种合成魔兽」
+        string jsDir = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler");
+        Directory.CreateDirectory(jsDir);
+        File.WriteAllText(Path.Combine(jsDir, "runtime_state.json"),
+            """{"mode":"running","activeGroup":"植绒草","queuedGroups":["异种合成魔兽"],"lastHandledCmdSeq":100,"engineVersion":9}""");
+        string logPath = BgiLogStreamReader.GetTodayLogPath(_bgiRoot);
+        File.WriteAllText(logPath, """
+            [17:20:00.000] [INF] 配置组 "定时分段排班" 加载完成，共1个脚本
+            [17:20:01.000] [INF] [HUD_SCHEDULER] STAGE 1/2 GROUP="植绒草" LIMIT_MIN=0 ROUTES=16 OFFSET=0 NEXT="异种合成魔兽"
+            [17:20:02.000] [INF] [HUD_SCHEDULER] ROUTE 2/16 GROUP="植绒草"
+            """);
+        monitor.PollOnce();
+
+        // 1. QQ 发「排队 遗迹守卫」（引擎尚未到路线交界点，还未消费 command_queue.json！）
+        var rEnq = await cmd.ExecuteAsync("排队 遗迹守卫");
+        Assert.Contains("后续排队", rEnq.Text);
+
+        // 2. 立刻轮询快照 -> 必须 0 延迟看到待生效热命令与完整后续队列！
+        var snap = monitor.PollOnce();
+        Assert.Single(snap.SchedulerQueuedGroups);
+        Assert.Equal("异种合成魔兽", snap.SchedulerQueuedGroups[0]);
+        Assert.Single(snap.PendingEngineCommands);
+        Assert.Contains("遗迹守卫", snap.PendingEngineCommands[0].Summary);
+        Assert.Equal(2, snap.EffectiveUpcomingGroups.Count);
+        Assert.Contains("遗迹守卫 (待生效)", snap.EffectiveUpcomingGroups);
+
+        // 3. QQ 发「查排队」-> 完整四层白盒透视（正在执行 + 已生效排队 + 待生效指令 + 管理操作提示）
+        var qReply = await cmd.ExecuteAsync("查排队");
+        Assert.Contains("实时任务队列", qReply.Text);
+        Assert.Contains("植绒草", qReply.Text);
+        Assert.Contains("1. 异种合成魔兽", qReply.Text);
+        Assert.Contains("待生效指令", qReply.Text);
+        Assert.Contains("遗迹守卫", qReply.Text);
+
+        // 4. QQ 发「状态」-> 同步透视后续排队（含待生效）
+        var stReply = await cmd.ExecuteAsync("状态");
+        Assert.Contains("后续排队", stReply.Text);
+        Assert.Contains("异种合成魔兽", stReply.Text);
+        Assert.Contains("遗迹守卫", stReply.Text);
+
+        // 5. 发「撤回」撤销未生效命令 -> 再次轮询与「查队列」立即消失！
+        var undoReply = await cmd.ExecuteAsync("撤回");
+        Assert.Contains("撤回", undoReply.Text);
+        var snapAfterUndo = monitor.PollOnce();
+        Assert.Empty(snapAfterUndo.PendingEngineCommands);
+        var qAfterUndo = await cmd.ExecuteAsync("查队列");
+        Assert.DoesNotContain("待生效指令", qAfterUndo.Text);
+        Assert.Contains("1. 异种合成魔兽", qAfterUndo.Text);
+    }
 }

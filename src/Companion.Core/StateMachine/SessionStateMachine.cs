@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Companion.Core.Accounts;
+using Companion.Core.Scheduling;
 
 namespace Companion.Core.StateMachine;
 
@@ -159,8 +161,46 @@ public sealed record SessionSnapshot
     public bool SchedulerIsInterrupted { get; init; }
     public int SchedulerInterruptDepth { get; init; }
     public string SchedulerSuspendedSummary { get; init; } = string.Empty;
+    public IReadOnlyList<string> SchedulerSuspendedStack { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> SchedulerQueuedGroups { get; init; } = Array.Empty<string>();
+    /// <summary>尚未被 JS 调度引擎在路线交界点消费的待生效热命令（0 毫秒消除 QQ 指令发出去却看不见的黑盒感！）</summary>
+    public IReadOnlyList<PendingEngineCommand> PendingEngineCommands { get; init; } = Array.Empty<PendingEngineCommand>();
     public IReadOnlyList<string> ActiveTriggers { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// 实时融合后的完整后续任务预览（已生效排队 + 刚下发待引擎生效的 ENQUEUE/REPLACE_ALL/CLEAR_QUEUE 预测，零延迟！）
+    /// </summary>
+    public IReadOnlyList<string> EffectiveUpcomingGroups
+    {
+        get
+        {
+            var merged = new List<string>(SchedulerQueuedGroups);
+            foreach (var cmd in PendingEngineCommands)
+            {
+                string t = (cmd.Type ?? string.Empty).ToUpperInvariant();
+                if (t == "CLEAR_QUEUE")
+                {
+                    merged.Clear();
+                }
+                else if (t == "ENQUEUE")
+                {
+                    foreach (string s in cmd.StageNames)
+                        merged.Add($"{s} (待生效)");
+                }
+                else if (t == "REPLACE_ALL")
+                {
+                    merged.Clear();
+                    foreach (string s in cmd.StageNames)
+                        merged.Add($"{s} (待切换)");
+                }
+                else if (t == "INTERRUPT" && cmd.StageNames.Count > 0)
+                {
+                    merged.Insert(0, $"⚡{cmd.StageNames[0]} (待插队)");
+                }
+            }
+            return merged;
+        }
+    }
 
     // 计时、效率与健康指标
     public DateTime? SessionStartTime { get; init; }

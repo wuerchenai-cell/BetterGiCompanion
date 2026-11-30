@@ -157,6 +157,12 @@ public static partial class IntentPipeline
             intents.Add(new ParsedIntent(IntentKind.ClearQueue, 1.0, "ClearQueue", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
+        if (text is "队列" or "查队列" or "查排队" or "排队状态" or "队列状态" or "排队列表" or "任务队列" or "当前队列" or "排队情况" or "看看队列" or "看看排队" or "排了什么" or "排了啥" or "后面刷什么" or "后面刷啥" or "接下来刷什么" or "接下来刷啥" or "还有什么任务" or "还有啥任务" ||
+            text.Contains("排队状态") || text.Contains("队列状态") || text.Contains("排队列表") || text.Contains("查一下排队") || text.Contains("查一下队列"))
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryQueue, 1.0, "QueryQueue", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
         if (text is "账号" or "账号列表" or "我的账号" or "有哪些号")
         {
             intents.Add(new ParsedIntent(IntentKind.ListAccounts, 1.0, "ListAccounts", slots));
@@ -264,6 +270,13 @@ public static partial class IntentPipeline
                 intents.Add(new ParsedIntent(IntentKind.CancelPending, 1.0, "PendingCancel", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
+        }
+
+        // 守卫 4b：无待确认上下文时单发「排队」直接查看当前排队状态（不报未识别！）
+        if (compact is "排队" or "看排队")
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryQueue, 0.96, "BareQueryQueue", slots));
+            return BuildReport(rawInput, text, slots, intents);
         }
 
         // 正交抽取调度时机前缀（使「排队/插队/改刷」可与「养角色 / 历练点 / 幽境危战 / 秘境 / 地脉 / 首领 / 连刷 / 单材料」任意组合！）

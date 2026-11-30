@@ -53,6 +53,9 @@
                         <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="状态">
                             <TextBlock Text="状态" FontSize="11.5" />
                         </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="查队列">
+                            <TextBlock Text="查队列" FontSize="11.5" />
+                        </ui:Button>
                         <ui:Button Appearance="Secondary" Padding="9,4.5" Margin="0,0,6,6" Command="{Binding TryQuickExampleCommand}" CommandParameter="截屏">
                             <TextBlock Text="截屏" FontSize="11.5" />
                         </ui:Button>
@@ -118,7 +121,18 @@
                 </StackPanel>
             </Border>
 
-            <!-- 3. 主动通知推送 -->
+            <!-- 3. 最近 QQ 远程指令实时记录（不再藏进折叠菜单，零黑盒实时可见！） -->
+            <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,8">
+                        <TextBlock DockPanel.Dock="Right" Text="手机发送指令后实时同步显示" Foreground="#6B7280" FontSize="11" VerticalAlignment="Center" />
+                        <TextBlock Text="最近 QQ 远程指令实时记录" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <ListBox Style="{StaticResource CompactListBox}" Height="128" ItemsSource="{Binding RecentBotLogs}" />
+                </StackPanel>
+            </Border>
+
+            <!-- 4. 主动通知推送 -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
                     <TextBlock Text="主动消息推送" Style="{StaticResource StudioSectionTitleText}" />
@@ -138,7 +152,7 @@
             <Border Style="{StaticResource StudioCardBorder}" Padding="12,10">
                 <Expander IsExpanded="False" Background="Transparent" BorderThickness="0">
                     <Expander.Header>
-                        <TextBlock Text="高级设置：指令模拟器、外部 AI 意图兜底与指令记录" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="高级设置：指令模拟器与外部 AI 意图兜底" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </Expander.Header>
 
                     <StackPanel Margin="4,10,4,4">
@@ -197,9 +211,6 @@
                                 <TextBlock Text="保存 AI 配置" FontSize="11.5" FontWeight="SemiBold" />
                             </ui:Button>
                         </Grid>
-
-                        <TextBlock Text="最近远程指令日志" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
-                        <ListBox Style="{StaticResource CompactListBox}" Height="130" ItemsSource="{Binding RecentBotLogs}" />
                     </StackPanel>
                 </Expander>
             </Border>

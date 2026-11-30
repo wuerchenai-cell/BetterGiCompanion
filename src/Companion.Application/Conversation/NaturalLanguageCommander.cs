@@ -204,7 +204,7 @@ public sealed class NaturalLanguageCommander
 
             // 手机端执行控制/刷图/换号动作后，附带紧凑 2 行进度与收获速览（纯查询/配置/菜单类不刷屏）
             bool skipFooter = report.Intents.Any(i => i.Kind is
-                IntentKind.Status or IntentKind.Menu or IntentKind.BrowseCatalog or
+                IntentKind.Status or IntentKind.Menu or IntentKind.BrowseCatalog or IntentKind.QueryQueue or
                 IntentKind.ListCooldowns or IntentKind.ListAccounts or IntentKind.QueryCharacterBuild or IntentKind.QueryWeaponBuild or
                 IntentKind.QueryWhoUsesMaterial or IntentKind.QueryCombatStrategy or IntentKind.RunHealthDiagnostics or
                 IntentKind.SetAutoReport or IntentKind.QueryTodayDomains or IntentKind.Unknown);
@@ -283,6 +283,14 @@ public sealed class NaturalLanguageCommander
 
                 case IntentKind.ClearQueue:
                     replies.Add(_orchestrator.ClearQueue().Message);
+                    break;
+
+                case IntentKind.QueryQueue:
+                    replies.Add(BuildQueueReport(state));
+                    buttons ??= new()
+                    {
+                        new() { new("📊 状态", "状态"), new("⏭ 跳过当前", "下一段"), new("↩ 撤回待生效", "撤回"), new("🗑 清空排队", "清空排队") }
+                    };
                     break;
 
                 case IntentKind.RemoveQueueAt:
@@ -1058,7 +1066,7 @@ public sealed class NaturalLanguageCommander
         // 2. 手机查询当前版本信息
         if (text is "版本" or "版本号" or "检查更新" or "查版本")
         {
-            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "3.1.0";
+            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "3.2.0";
             return $"当前版本：BetterGI Companion v{ver}\n已启用启动及每 6 小时自动检查更新（开源仓库：{_settings.Current.UpdateRepoOwnerAndName}）。";
         }
 
@@ -1231,6 +1239,87 @@ public sealed class NaturalLanguageCommander
         };
     }
 
+    private string BuildQueueReport(SessionSnapshot s)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"📋 实时任务队列｜{s.PhaseDisplayName}");
+        sb.AppendLine($"👤 账号：{s.CurrentAccount.DisplayLabel} ({s.CurrentAccount.MaskedUid})");
+
+        string prog = s.TotalTasks > 0
+            ? $"{s.CompletedTasks}/{s.TotalTasks}（{s.ProgressPercent:F0}%）"
+            : (s.IsActivelyWorking ? $"已跑 {s.CompletedTasks} 条" : "空闲/待命");
+        string activeTag = s.SchedulerIsInterrupted ? "⚡插队执行中" : (s.IsActivelyWorking ? "▶ 正在执行" : "⏸ 当前状态");
+        sb.AppendLine($"{activeTag}：{s.GroupName} · {prog}");
+
+        // 1. 插队挂起栈
+        if (s.SchedulerSuspendedStack.Count > 0)
+        {
+            sb.AppendLine("⏸ 已冻结原任务（插队完成后自动恢复）：");
+            for (int i = 0; i < s.SchedulerSuspendedStack.Count; i++)
+                sb.AppendLine($"  • {s.SchedulerSuspendedStack[i]}");
+        }
+        else if (!string.IsNullOrWhiteSpace(s.SchedulerSuspendedSummary))
+        {
+            sb.AppendLine($"⏸ 已冻结原任务：{s.SchedulerSuspendedSummary}");
+        }
+
+        // 2. 引擎已入队的后续排班
+        if (s.SchedulerQueuedGroups.Count > 0)
+        {
+            sb.AppendLine($"📌 后续排队（共 {s.SchedulerQueuedGroups.Count} 项，按顺序自动接力）：");
+            for (int i = 0; i < s.SchedulerQueuedGroups.Count; i++)
+                sb.AppendLine($"  {i + 1}. {s.SchedulerQueuedGroups[i]}");
+        }
+        else
+        {
+            sb.AppendLine("📌 后续排队：暂无已生效的排队任务");
+        }
+
+        // 3. 尚未被引擎在路线交界点消费的待生效热命令（0 延迟白盒透视！）
+        if (s.PendingEngineCommands.Count > 0)
+        {
+            sb.AppendLine($"⏳ 待生效指令（共 {s.PendingEngineCommands.Count} 条，当前路线结束后立即生效）：");
+            foreach (var cmd in s.PendingEngineCommands)
+            {
+                string timeHint = string.IsNullOrWhiteSpace(cmd.CreatedAt) ? "" : $"（{cmd.CreatedAt[^8..]}）";
+                sb.AppendLine($"  • {cmd.Summary}{timeHint}");
+            }
+        }
+
+        // 4. 预约控制动作（本条跑完停 / 定时暂停 / 刷完关机 / 多号巡航）
+        var timers = BuildActiveReservationSummaries();
+        if (timers.Count > 0)
+            sb.AppendLine($"⏰ 预约动作：{string.Join(" · ", timers)}");
+
+        // 操作指引
+        var tips = new List<string>();
+        if (s.SchedulerQueuedGroups.Count > 0) tips.Add("「删排队 1」「清空排队」");
+        if (s.PendingEngineCommands.Count > 0) tips.Add("「撤回」撤回最后一条未生效指令");
+        if (s.SchedulerIsInterrupted) tips.Add("「返回原任务」");
+        if (tips.Count > 0)
+            sb.AppendLine($"👉 管理队列：{string.Join(" / ", tips)}");
+        else
+            sb.AppendLine("👉 追加排队示例：「排队 遗迹守卫」「排队 养 仆人」「排队 养 雾切」");
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private List<string> BuildActiveReservationSummaries()
+    {
+        var list = new List<string>();
+        if (_orchestrator.ArmPauseAfterCurrent) list.Add("本条路线跑完暂停");
+        if (_orchestrator.TimerPauseDeadline.HasValue)
+        {
+            int rem = Math.Max(1, (int)Math.Ceiling((_orchestrator.TimerPauseDeadline.Value - DateTime.Now).TotalMinutes));
+            list.Add($"约 {rem} 分钟后自动暂停");
+        }
+        if (_orchestrator.PendingPowerAction != PostCompletionPowerAction.None)
+            list.Add(_orchestrator.PendingPowerAction == PostCompletionPowerAction.Shutdown ? "全部刷完自动关机" : "全部刷完自动休眠");
+        if (_orchestrator.IsAutopilotRunning && !string.IsNullOrWhiteSpace(_orchestrator.AutopilotStatusText))
+            list.Add(_orchestrator.AutopilotStatusText);
+        return list;
+    }
+
     private string BuildStatusReport(SessionSnapshot s)
     {
         var sb = new StringBuilder();
@@ -1241,6 +1330,26 @@ public sealed class NaturalLanguageCommander
             ? $"{s.CompletedTasks}/{s.TotalTasks}（{s.ProgressPercent:F0}%）"
             : (s.IsActivelyWorking ? $"已跑 {s.CompletedTasks} 条" : "待命中");
         sb.AppendLine($"📍 任务：{s.GroupName} · {prog}");
+
+        // 实时透视排队、插队挂起与待引擎生效指令（消除黑盒感！）
+        if (!string.IsNullOrWhiteSpace(s.SchedulerSuspendedSummary))
+            sb.AppendLine($"⏸ 挂起原任务：{s.SchedulerSuspendedSummary}");
+
+        var upcoming = s.EffectiveUpcomingGroups;
+        if (upcoming.Count > 0)
+            sb.AppendLine($"📋 后续排队（{upcoming.Count}项）：{string.Join(" → ", upcoming)}");
+
+        var nonQueuePending = s.PendingEngineCommands
+            .Where(c => !string.Equals(c.Type, "ENQUEUE", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(c.Type, "REPLACE_ALL", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(c.Type, "INTERRUPT", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (nonQueuePending.Count > 0)
+            sb.AppendLine($"⏳ 待生效指令：{string.Join("；", nonQueuePending.Select(c => c.Summary))}");
+
+        var reservations = BuildActiveReservationSummaries();
+        if (reservations.Count > 0)
+            sb.AppendLine($"⏰ 预约动作：{string.Join(" · ", reservations)}");
 
         if (s.SessionStartTime.HasValue && s.EffectiveElapsedSeconds > 0)
         {
@@ -1354,10 +1463,10 @@ public sealed class NaturalLanguageCommander
     internal static string BuildContextualMenu(SessionSnapshot s)
     {
         string accLabel = string.IsNullOrWhiteSpace(s.CurrentAccount.DisplayLabel) ? "默认账号" : s.CurrentAccount.DisplayLabel;
-        return $"BetterGI Companion v3.1 指令手册\n" +
+        return $"BetterGI Companion v3.2 指令手册\n" +
                $"当前状态：{s.PhaseDisplayName} · {accLabel}\n\n" +
-               "1. 状态与统计\n" +
-               "• 状态 / 截屏 / 今天 慕风蘑菇 刷了几个\n" +
+               "1. 状态、队列与统计\n" +
+               "• 状态 / 查队列（队列/排队状态）/ 截屏 / 今天 慕风蘑菇 刷了几个\n" +
                "• 今日秘境 / 今日武器本 / 战斗方案 / 查配队 / 体检\n\n" +
                "2. 秘境副本、地脉与首领（默认严守绝不消耗脆弱树脂）\n" +
                "• 刷 虹灵的净土 4次 / 刷 仆人圣遗物 / 打 公平 天赋本 / 打 无垢之海\n" +
@@ -1482,9 +1591,9 @@ public sealed class NaturalLanguageCommander
     private static List<List<ActionButton>> BuildQuickButtons(SessionSnapshot s) =>
         new()
         {
-            new() { new("📊 状态", "状态"), new("📸 截屏", "截屏"), new("⏸ 暂停", "暂停"), new("⏹ 停止", "停止") },
-            new() { new("🔄 换号", "换号"), new("🚪 空号待命", "空号待命"), new("📘 查配队", "查配队"), new("🧊 冷却", "冷却") },
-            new() { new("⚡ 一条龙", "一条龙"), new("🩺 体检", "体检"), new("📋 全部菜单", "菜单") }
+            new() { new("📊 状态", "状态"), new("📋 查队列", "查队列"), new("📸 截屏", "截屏"), new("⏸ 暂停", "暂停") },
+            new() { new("⏹ 停止", "停止"), new("🔄 换号", "换号"), new("🚪 空号待命", "空号待命"), new("📘 查配队", "查配队") },
+            new() { new("🧊 冷却", "冷却"), new("⚡ 一条龙", "一条龙"), new("🩺 体检", "体检"), new("📋 全部菜单", "菜单") }
         };
 
     private IReadOnlyList<string> CollectKnownAliases()

@@ -199,6 +199,16 @@ public sealed class SchedulerRuntimeState
 }
 
 /// <summary>
+/// 尚未被 BetterGI JS 调度引擎消费的待生效热命令（消除 1~3 分钟路由交界点盲区，QQ 与桌面实时可见！）
+/// </summary>
+public sealed record PendingEngineCommand(
+    long Seq,
+    string Type,
+    string Summary,
+    string CreatedAt,
+    IReadOnlyList<string> StageNames);
+
+/// <summary>
 /// 场景化一键工作流预设定义（如武器升级魔矿一条龙、清体力速刷等）
 /// </summary>
 public sealed record WorkflowPreset(

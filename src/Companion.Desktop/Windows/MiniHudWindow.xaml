@@ -409,6 +409,11 @@
                                 <TextBlock Text="{Binding CombatStrategyText}" Foreground="#FDE68A" FontSize="11"
                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                             </DockPanel>
+                            <DockPanel Visibility="{Binding HasLiveQueueLine, Converter={StaticResource BoolToVis}}" Margin="0,5,0,0">
+                                <ui:SymbolIcon Symbol="TaskListLtr20" FontSize="12.5" Foreground="#7DD3FC" Margin="0,0,5,0" />
+                                <TextBlock Text="{Binding LiveQueueLineText}" Foreground="#93C5FD" FontSize="11"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </DockPanel>
                         </StackPanel>
                     </Border>
 

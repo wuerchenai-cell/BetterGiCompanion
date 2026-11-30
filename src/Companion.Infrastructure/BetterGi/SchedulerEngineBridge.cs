@@ -332,6 +332,73 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
         catch { return null; }
     }
 
+    public IReadOnlyList<PendingEngineCommand> ReadPendingCommands(string bgiRoot, long lastHandledCmdSeq)
+    {
+        var result = new List<PendingEngineCommand>();
+        try
+        {
+            string qPath = Path.Combine(GetJsDir(bgiRoot), "command_queue.json");
+            if (!File.Exists(qPath)) return result;
+
+            string raw;
+            using (var fs = new FileStream(qPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, Encoding.UTF8))
+            {
+                raw = sr.ReadToEnd();
+            }
+
+            using var doc = JsonDocument.Parse(raw);
+            if (!doc.RootElement.TryGetProperty("commands", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                return result;
+
+            foreach (var item in arr.EnumerateArray())
+            {
+                long seq = item.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out long sv) ? sv : 0;
+                if (seq <= lastHandledCmdSeq) continue;
+
+                string type = item.TryGetProperty("type", out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                string createdAt = item.TryGetProperty("createdAt", out var cEl) ? (cEl.GetString() ?? string.Empty) : string.Empty;
+                var stageNames = new List<string>();
+
+                if (item.TryGetProperty("stages", out var stArr) && stArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var st in stArr.EnumerateArray())
+                    {
+                        if (st.TryGetProperty("groupName", out var gEl))
+                        {
+                            string gn = (gEl.GetString() ?? string.Empty).Trim();
+                            if (!string.IsNullOrEmpty(gn)) stageNames.Add(gn);
+                        }
+                    }
+                }
+                else if (item.TryGetProperty("stage", out var singleSt) && singleSt.ValueKind == JsonValueKind.Object &&
+                         singleSt.TryGetProperty("groupName", out var sgEl))
+                {
+                    string gn = (sgEl.GetString() ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(gn)) stageNames.Add(gn);
+                }
+
+                string summary = type.ToUpperInvariant() switch
+                {
+                    "ENQUEUE" => $"排队接力：{string.Join(" → ", stageNames)}",
+                    "INTERRUPT" => $"插队优先：{(stageNames.Count > 0 ? stageNames[0] : "未知目标")}",
+                    "REPLACE_ALL" => $"替换任务：{string.Join(" → ", stageNames)}",
+                    "SWITCH_PARTY" => $"切换队伍：{(item.TryGetProperty("partyName", out var pEl) ? pEl.GetString() : "")}",
+                    "SKIP_STAGE" => "跳过当前阶段",
+                    "RESUME_STACK" => "提前返回原挂起任务",
+                    "CLEAR_QUEUE" => "清空后续排队",
+                    "REMOVE_QUEUE_AT" => $"移除排队第 {(item.TryGetProperty("index", out var idxEl) && idxEl.TryGetInt32(out int iv) ? iv + 1 : 1)} 项",
+                    "AUTO_ENTER_STANDBY" => "免密进大世界待命",
+                    _ => type
+                };
+
+                result.Add(new PendingEngineCommand(seq, type, summary, createdAt, stageNames));
+            }
+        }
+        catch { }
+        return result;
+    }
+
     public void SaveSingleGroupBreakpoint(string bgiRoot, string groupName, int completedIdx)
     {
         try
