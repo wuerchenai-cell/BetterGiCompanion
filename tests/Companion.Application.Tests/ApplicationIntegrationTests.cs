@@ -1476,4 +1476,75 @@ public sealed class ApplicationIntegrationTests : IDisposable
         Assert.Contains(snapAfter.SessionLoot, l => l.Name == "烬城勇者绘卷" && l.Count == 3);
         Assert.Contains(photoAlerts, a => a.Photo && a.Msg.Contains("角色阵亡"));
     }
+
+    // ==================== 事故 AB（v3.0.1 实战复现：排队养仆人正交生效 + 运行中回复「全刷」/裸发新任务防冲撞保护！） ====================
+    [Fact]
+    public async Task IncidentAB_V301_QueuedCharacterBuild_AndActiveTaskCollisionGuard()
+    {
+        Directory.CreateDirectory(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "枫丹", "虹彩蔷薇"));
+        File.WriteAllText(Path.Combine(_bgiRoot, "User", "AutoPathing", "地方特产", "枫丹", "虹彩蔷薇", "01.json"), "{}");
+        Directory.CreateDirectory(Path.Combine(_bgiRoot, "User", "AutoPathing", "敌人与魔物", "愚人众先遣队"));
+        File.WriteAllText(Path.Combine(_bgiRoot, "User", "AutoPathing", "敌人与魔物", "愚人众先遣队", "01.json"), "{}");
+
+        var settings = new JsonSettingsStore(_dataDir);
+        settings.Current.BgiRootPath = _bgiRoot;
+        var (monitor, orch, driver, cooldowns, catalog, bridge, vault) = BuildStack(settings);
+        var logger = new StructuredAuditLogger(_dataDir);
+        var diag = new HealthDiagnosticsService(bridge, catalog, vault);
+        var cmd = new NaturalLanguageCommander(orch, catalog, vault, cooldowns, settings, driver, diag, logger);
+
+        // 模拟电脑正在运行「遗迹守卫」(RunningScheduler, IsActivelyWorking == true)
+        string jsDir = Path.Combine(_bgiRoot, "User", "JsScript", "HudTimeScheduler");
+        Directory.CreateDirectory(jsDir);
+        File.WriteAllText(Path.Combine(jsDir, "runtime_state.json"), """{"mode":"running","activeGroup":"遗迹守卫","engineVersion":9}""");
+        string logPath = BgiLogStreamReader.GetTodayLogPath(_bgiRoot);
+        File.WriteAllText(logPath, """
+            [15:28:00.000] [INF] 配置组 "定时分段排班" 加载完成，共1个脚本
+            [15:28:01.000] [INF] [HUD_SCHEDULER] STAGE 1/1 GROUP="遗迹守卫" LIMIT_MIN=0 ROUTES=10 OFFSET=0 NEXT="原地待命"
+            [15:28:02.000] [INF] [HUD_SCHEDULER] ROUTE 2/10 GROUP="遗迹守卫"
+            """);
+        var runningSnap = monitor.PollOnce();
+        Assert.True(runningSnap.IsActivelyWorking);
+        Assert.Equal("遗迹守卫", runningSnap.GroupName);
+
+        string qPath = Path.Combine(jsDir, "command_queue.json");
+
+        // 1. 直接发「排队养仆人」-> 0 冲撞直接发送 ENQUEUE，包含虹彩蔷薇与愚人众先遣队，绝不发送 REPLACE_ALL！
+        var r1 = await cmd.ExecuteAsync("排队养仆人");
+        Assert.Contains("排队加入", r1.Text);
+        Assert.Contains("虹彩蔷薇", r1.Text);
+        var q1 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("ENQUEUE", q1[^1]!["type"]!.GetValue<string>());
+        Assert.Equal(2, q1[^1]!["stages"]!.AsArray().Count);
+
+        // 2. 发「养 仆人」后再回复「全刷」-> 必须被防冲撞保护闸门稳稳拦住，绝不发送 REPLACE_ALL 砍掉遗迹守卫！
+        var r2 = await cmd.ExecuteAsync("养 仆人");
+        Assert.Contains("正在执行【遗迹守卫】", r2.Text);
+        int cmdCountBefore = q1.Count;
+
+        var r3 = await cmd.ExecuteAsync("全刷");
+        Assert.Contains("防冲撞保护", r3.Text);
+        var qAfterGuard = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal(cmdCountBefore, qAfterGuard.Count); // 一条破坏性指令都没发！
+
+        // 3. 接着回复「1」-> 安全排队加入队尾（ENQUEUE）！
+        var r4 = await cmd.ExecuteAsync("1");
+        Assert.Contains("后续排队", r4.Text);
+        var qAfter1 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("ENQUEUE", qAfter1[^1]!["type"]!.GetValue<string>());
+
+        // 4. 运行中裸发「刷 慕风蘑菇」-> 同样被防冲撞保护拦住；回复「2」安全插队（INTERRUPT）！
+        var r5 = await cmd.ExecuteAsync("刷 慕风蘑菇");
+        Assert.Contains("防冲撞保护", r5.Text);
+        var r6 = await cmd.ExecuteAsync("2");
+        Assert.Contains("外部中断插队", r6.Text);
+        var qAfter2 = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("INTERRUPT", qAfter2[^1]!["type"]!.GetValue<string>());
+
+        // 5. 显式发「改刷 慕风蘑菇」-> 明确授权替换（REPLACE_ALL）
+        var r7 = await cmd.ExecuteAsync("改刷 慕风蘑菇");
+        Assert.Contains("已切换新任务", r7.Text);
+        var qAfterRep = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))!["commands"]!.AsArray();
+        Assert.Equal("REPLACE_ALL", qAfterRep[^1]!["type"]!.GetValue<string>());
+    }
 }

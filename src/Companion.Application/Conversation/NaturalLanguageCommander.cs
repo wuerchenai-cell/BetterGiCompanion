@@ -54,7 +54,7 @@ public sealed class NaturalLanguageCommander
     // 对话上下文记忆（统一 12 分钟 TTL，彻底解决 Bug-12 过期误触发！）
     private DateTime _lastContextAt = DateTime.MinValue;
     private List<TargetOption> _pendingCandidates = new();
-    private IntentKind _pendingFarmMode = IntentKind.FarmStart;
+    private DispatchScheduleMode _pendingScheduleMode = DispatchScheduleMode.Default;
     private int _pendingDuration;
     private int _pendingCount;
     private TargetOption? _pendingCooldownTarget;
@@ -62,6 +62,11 @@ public sealed class NaturalLanguageCommander
     private List<string> _pendingParties = new();
     private string _pendingCharName = string.Empty;
     private string _lastDiscussedMaterial = string.Empty;
+    // 运行中防任务冲撞待确认计划（当正在执行任务且新指令未显式指定「排队/插队/替换」时拦截暂存，绝不擅自顶掉！）
+    private FarmPlan? _pendingCollisionPlan;
+    private string _pendingCollisionSummary = string.Empty;
+    private string _pendingCollisionPrefix = string.Empty;
+    private string _pendingCollisionSuffix = string.Empty;
     // L3 多轮上下文滑动窗口（保存最近 6 轮共 12 条消息，喂给大模型 Agent 做跨轮指代与多步规划）
     private readonly List<(string Role, string Content)> _recentHistory = new();
 
@@ -369,7 +374,7 @@ public sealed class NaturalLanguageCommander
                     break;
 
                 case IntentKind.QueryCharacterBuild:
-                    replies.Add(await HandleCharacterBuildAsync(state.BgiRootPath, slots.FarmTargetQuery ?? "", slots.AutoExecuteCharacterBuild).ConfigureAwait(false));
+                    replies.Add(await HandleCharacterBuildAsync(state, slots.FarmTargetQuery ?? "", slots.AutoExecuteCharacterBuild, slots.ScheduleMode).ConfigureAwait(false));
                     break;
 
                 case IntentKind.QueryWhoUsesMaterial:
@@ -417,7 +422,7 @@ public sealed class NaturalLanguageCommander
                     break;
 
                 case IntentKind.ConfirmPending:
-                    replies.Add(await HandleConfirmPendingAsync(state).ConfigureAwait(false));
+                    replies.Add(await HandleConfirmPendingAsync(state, slots.ScheduleMode).ConfigureAwait(false));
                     break;
 
                 case IntentKind.CancelPending:
@@ -439,8 +444,7 @@ public sealed class NaturalLanguageCommander
                         StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                         Stages = new() { new() { TaskKind = FarmTaskKinds.ClaimDaily, GroupName = "领取历练点奖励", SourceKey = "claim:daily" } }
                     };
-                    var claimRes = await _orchestrator.DispatchFarmPlanAsync(claimPlan).ConfigureAwait(false);
-                    replies.Add(claimRes.Message);
+                    replies.Add(await DispatchPlanWithCollisionGuardAsync(state, claimPlan, slots.ScheduleMode).ConfigureAwait(false));
                     break;
 
                 case IntentKind.RunAutoStygian:
@@ -449,8 +453,7 @@ public sealed class NaturalLanguageCommander
                         StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                         Stages = new() { new() { TaskKind = FarmTaskKinds.AutoStygian, GroupName = "幽境危战", SourceKey = "stygian:auto" } }
                     };
-                    var stygRes = await _orchestrator.DispatchFarmPlanAsync(stygPlan).ConfigureAwait(false);
-                    replies.Add(stygRes.Message);
+                    replies.Add(await DispatchPlanWithCollisionGuardAsync(state, stygPlan, slots.ScheduleMode).ConfigureAwait(false));
                     break;
 
                 case IntentKind.StartMultiAccountAutopilot:
@@ -478,8 +481,65 @@ public sealed class NaturalLanguageCommander
         };
     }
 
+    private static DispatchScheduleMode ResolveEffectiveScheduleMode(IntentKind mode, DispatchScheduleMode slotMode)
+    {
+        if (slotMode != DispatchScheduleMode.Default) return slotMode;
+        return mode switch
+        {
+            IntentKind.FarmEnqueue => DispatchScheduleMode.Enqueue,
+            IntentKind.FarmInterrupt => DispatchScheduleMode.Interrupt,
+            _ => DispatchScheduleMode.Default
+        };
+    }
+
+    /// <summary>
+    /// 全局防任务冲撞保护闸门：
+    /// 1. 显式排队/插队 -> 0 冲撞安全排入队尾或压栈插队；
+    /// 2. 显式替换或当前空闲/待命 -> 立即执行；
+    /// 3. 当前正在运行任务且新指令未显式说明执行时机 -> 绝不擅自顶掉！拦截暂存并给出 1.排队 / 2.插队 / 3.替换 单指决策。
+    /// </summary>
+    private async Task<string> DispatchPlanWithCollisionGuardAsync(
+        SessionSnapshot state,
+        FarmPlan plan,
+        DispatchScheduleMode scheduleMode,
+        string? successPrefix = null,
+        string? successSuffix = null)
+    {
+        string planSummary = string.Join(" → ", plan.Stages.Select(s => s.GroupName));
+
+        if (scheduleMode == DispatchScheduleMode.Default && state.IsActivelyWorking)
+        {
+            ClearPendingContext();
+            _pendingCollisionPlan = plan;
+            _pendingCollisionSummary = planSummary;
+            _pendingCollisionPrefix = successPrefix ?? string.Empty;
+            _pendingCollisionSuffix = successSuffix ?? string.Empty;
+            _lastContextAt = DateTime.Now;
+
+            string curProg = state.TotalTasks > 0
+                ? $"（{state.CompletedTasks}/{state.TotalTasks}）"
+                : string.Empty;
+            return $"⚠️ 防冲撞保护：当前正在执行【{state.GroupName}】{curProg}，为避免直接顶掉正在跑的任务，请选择新任务【{planSummary}】的执行方式（12 分钟内有效）：\n" +
+                   "  1. 排队接力（推荐：当前任务跑完自动接着刷）\n" +
+                   "  2. 插队优先（冻结当前进度，新任务刷完自动恢复）\n" +
+                   "  3. 立即替换（中止当前任务，立刻改刷新任务）\n" +
+                   "回复「1 / 排队」「2 / 插队」「3 / 替换」，或回复「取消」保持现状。";
+        }
+
+        var res = await _orchestrator.DispatchFarmPlanAsync(
+            plan,
+            isInterrupt: scheduleMode == DispatchScheduleMode.Interrupt,
+            isEnqueue: scheduleMode == DispatchScheduleMode.Enqueue).ConfigureAwait(false);
+
+        string text = res.Message;
+        if (res.Ok && !string.IsNullOrWhiteSpace(successPrefix)) text = $"{successPrefix}\n{text}";
+        if (res.Ok && !string.IsNullOrWhiteSpace(successSuffix)) text = $"{text}{successSuffix}";
+        return text;
+    }
+
     private async Task<string> HandleFarmIntentAsync(SessionSnapshot state, IntentKind mode, ExtractedSlots slots)
     {
+        var effMode = ResolveEffectiveScheduleMode(mode, slots.ScheduleMode);
         if (!string.IsNullOrWhiteSpace(slots.SoloTaskName))
         {
             var soloPlan = new FarmPlan
@@ -487,14 +547,13 @@ public sealed class NaturalLanguageCommander
                 StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                 Stages = new() { new() { GroupName = slots.SoloDisplayName ?? slots.SoloTaskName, TaskKind = FarmTaskKinds.Solo, SoloTaskName = slots.SoloTaskName } }
             };
-            var res = await _orchestrator.DispatchFarmPlanAsync(soloPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
-            return res.Message;
+            return await DispatchPlanWithCollisionGuardAsync(state, soloPlan, effMode).ConfigureAwait(false);
         }
 
         // 支持一句多目标自动连刷（如「刷 慕风蘑菇 和 风车菊」「先刷 水晶块 30分钟 再刷 植绒草 50个」）
         if (slots.MultiFarmTargets is { Count: >= 2 })
         {
-            return await ExecuteMultiFarmSegmentsAsync(state, mode, slots.MultiFarmTargets).ConfigureAwait(false);
+            return await ExecuteMultiFarmSegmentsAsync(state, effMode, slots.MultiFarmTargets).ConfigureAwait(false);
         }
 
         string query = slots.FarmTargetQuery ?? string.Empty;
@@ -522,8 +581,7 @@ public sealed class NaturalLanguageCommander
                 StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                 Stages = new() { stage }
             };
-            var lRes = await _orchestrator.DispatchFarmPlanAsync(lPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
-            return lRes.Message + "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
+            return await DispatchPlanWithCollisionGuardAsync(state, lPlan, effMode, successSuffix: "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）").ConfigureAwait(false);
         }
 
         var kBoss = GenshinKnowledgeGraph.ResolveBoss(query);
@@ -546,8 +604,7 @@ public sealed class NaturalLanguageCommander
                 StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                 Stages = new() { stage }
             };
-            var bRes = await _orchestrator.DispatchFarmPlanAsync(bPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
-            return bRes.Message + "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
+            return await DispatchPlanWithCollisionGuardAsync(state, bPlan, effMode, successSuffix: "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）").ConfigureAwait(false);
         }
 
         var (kDomain, kSundayIdx, kOpenToday, kScheduleNote) = GenshinKnowledgeGraph.ResolveDomain(query);
@@ -574,11 +631,10 @@ public sealed class NaturalLanguageCommander
                 StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                 Stages = new() { stage }
             };
-            var dRes = await _orchestrator.DispatchFarmPlanAsync(dPlan, isInterrupt: mode == IntentKind.FarmInterrupt, isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
             string extraNote = string.IsNullOrWhiteSpace(kScheduleNote)
                 ? "\n（已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）"
                 : $"\n（{kScheduleNote}；已启用脆弱树脂保护：仅消耗原粹与浓缩树脂）";
-            return dRes.Message + extraNote;
+            return await DispatchPlanWithCollisionGuardAsync(state, dPlan, effMode, successSuffix: extraNote).ConfigureAwait(false);
         }
 
         var (exact, cands) = _catalog.ResolveTarget(state.BgiRootPath, query);
@@ -586,25 +642,23 @@ public sealed class NaturalLanguageCommander
         {
             _lastDiscussedMaterial = exact.GroupName;
             _lastContextAt = DateTime.Now;
-            return await ExecuteResolvedTargetAsync(state, exact, mode, slots.DurationMinutes, slots.TargetCount, bypassCooldown: false, slots.LeyLineCountry).ConfigureAwait(false);
+            return await ExecuteResolvedTargetAsync(state, exact, effMode, slots.DurationMinutes, slots.TargetCount, bypassCooldown: false, slots.LeyLineCountry).ConfigureAwait(false);
         }
 
         if (cands.Count > 0)
         {
+            ClearPendingContext();
             _pendingCandidates = cands.Take(8).ToList();
-            _pendingFarmMode = mode;
+            _pendingScheduleMode = effMode;
             _pendingDuration = slots.DurationMinutes;
             _pendingCount = slots.TargetCount;
-            _pendingCooldownTarget = null;
-            _pendingCharBundle.Clear();
-            _pendingParties.Clear();
             _lastContextAt = DateTime.Now;
 
             var sb = new StringBuilder();
-            sb.AppendLine($"找到 {cands.Count} 个匹配目标，回复序号立即执行（12 分钟内有效）：");
+            sb.AppendLine($"找到 {cands.Count} 个匹配目标，回复序号执行（12 分钟内有效）：");
             for (int i = 0; i < _pendingCandidates.Count; i++)
                 sb.AppendLine($"  {i + 1}. {_pendingCandidates[i].DisplayText}");
-            if (_pendingCandidates.Count == 1) sb.Append("回复「1」或「确认」立即执行。");
+            if (_pendingCandidates.Count == 1) sb.Append("回复「1」「确认」「排队」或「插队」执行。");
             return sb.ToString();
         }
 
@@ -613,7 +667,7 @@ public sealed class NaturalLanguageCommander
 
     private async Task<string> ExecuteMultiFarmSegmentsAsync(
         SessionSnapshot state,
-        IntentKind mode,
+        DispatchScheduleMode scheduleMode,
         IReadOnlyList<FarmTargetSegment> segments)
     {
         var stages = new List<FarmStage>();
@@ -655,15 +709,11 @@ public sealed class NaturalLanguageCommander
             StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
             Stages = stages
         };
-        var res = await _orchestrator.DispatchFarmPlanAsync(
-            plan,
-            isInterrupt: mode == IntentKind.FarmInterrupt,
-            isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
-
         var extra = new List<string>();
         if (skippedCooldown.Count > 0) extra.Add($"已自动跳过冷却中项：{string.Join("、", skippedCooldown)}");
         if (unresolved.Count > 0) extra.Add($"未匹配项：{string.Join("、", unresolved)}");
-        return extra.Count > 0 ? $"{res.Message}\n（{string.Join("；", extra)}）" : res.Message;
+        string suffix = extra.Count > 0 ? $"\n（{string.Join("；", extra)}）" : string.Empty;
+        return await DispatchPlanWithCollisionGuardAsync(state, plan, scheduleMode, successSuffix: suffix).ConfigureAwait(false);
     }
 
     private string HandleBrowseCatalog(string bgiRoot, string? filter)
@@ -673,17 +723,13 @@ public sealed class NaturalLanguageCommander
         {
             return $"目录「{filter}」暂无可用目标。若刚安装 BetterGI，可在主控台点击「同步脚本库」自动下载官方路线。";
         }
+        ClearPendingContext();
         _pendingCandidates = items.Take(10).ToList();
-        _pendingFarmMode = IntentKind.FarmStart;
-        _pendingDuration = 0;
-        _pendingCount = 0;
-        _pendingCooldownTarget = null;
-        _pendingCharBundle.Clear();
-        _pendingParties.Clear();
+        _pendingScheduleMode = DispatchScheduleMode.Default;
         _lastContextAt = DateTime.Now;
 
         var sb = new StringBuilder();
-        sb.AppendLine($"目录「{filter}」（共 {items.Count} 项，展示前 {_pendingCandidates.Count} 项，回复序号立即执行）：");
+        sb.AppendLine($"目录「{filter}」（共 {items.Count} 项，展示前 {_pendingCandidates.Count} 项，回复序号选择执行）：");
         for (int i = 0; i < _pendingCandidates.Count; i++)
             sb.AppendLine($"  {i + 1}. {_pendingCandidates[i].DisplayText}");
         return sb.ToString().TrimEnd();
@@ -692,7 +738,7 @@ public sealed class NaturalLanguageCommander
     private async Task<string> ExecuteResolvedTargetAsync(
         SessionSnapshot state,
         TargetOption target,
-        IntentKind mode,
+        DispatchScheduleMode scheduleMode,
         int durationMinutes,
         int targetCount,
         bool bypassCooldown,
@@ -703,13 +749,13 @@ public sealed class NaturalLanguageCommander
             var (onCd, _, reason) = _cooldowns.CheckCooldown(state.CurrentAccount.AccountKey, target.GroupName, target.Category);
             if (onCd)
             {
+                ClearPendingContext();
                 _pendingCooldownTarget = target;
-                _pendingFarmMode = mode;
+                _pendingScheduleMode = scheduleMode;
                 _pendingDuration = durationMinutes;
                 _pendingCount = targetCount;
-                _pendingCandidates.Clear();
                 _lastContextAt = DateTime.Now;
-                return $"🧊 防空跑提醒：{reason}\n👉 如果确认仍要强制刷取，请回复「确认」或「强刷」；否则回复「取消」。";
+                return $"🧊 防空跑提醒：{reason}\n👉 如果确认仍要强制刷取，请回复「确认」「强刷」或「排队」；否则回复「取消」。";
             }
         }
 
@@ -721,39 +767,76 @@ public sealed class NaturalLanguageCommander
             Stages = new() { stage }
         };
 
-        var res = await _orchestrator.DispatchFarmPlanAsync(
-            plan,
-            isInterrupt: mode == IntentKind.FarmInterrupt,
-            isEnqueue: mode == IntentKind.FarmEnqueue).ConfigureAwait(false);
-        return res.Message;
+        return await DispatchPlanWithCollisionGuardAsync(state, plan, scheduleMode).ConfigureAwait(false);
     }
 
-    private async Task<string> HandleConfirmPendingAsync(SessionSnapshot state)
+    private async Task<string> HandleConfirmPendingAsync(SessionSnapshot state, DispatchScheduleMode confirmMode)
     {
+        if (_pendingCollisionPlan != null)
+        {
+            if (confirmMode == DispatchScheduleMode.Default)
+            {
+                return $"⚠️ 为防冲撞当前任务【{state.GroupName}】，请明确回复「1 / 排队」「2 / 插队」「3 / 替换」，或回复「取消」保持现状。";
+            }
+            var plan = _pendingCollisionPlan;
+            string prefix = _pendingCollisionPrefix;
+            string suffix = _pendingCollisionSuffix;
+            ClearPendingContext();
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, confirmMode, prefix, suffix).ConfigureAwait(false);
+        }
         if (_pendingCooldownTarget != null)
         {
             var t = _pendingCooldownTarget;
-            var m = _pendingFarmMode;
+            var m = confirmMode != DispatchScheduleMode.Default ? confirmMode : _pendingScheduleMode;
             int d = _pendingDuration, c = _pendingCount;
             ClearPendingContext();
             return await ExecuteResolvedTargetAsync(state, t, m, d, c, bypassCooldown: true).ConfigureAwait(false);
         }
         if (_pendingCharBundle.Count > 0)
         {
-            var stages = _pendingCharBundle.Select(b => new FarmStage { GroupName = b.GroupName, SourceKey = b.SourceKey, RouteCount = b.EnabledPathingCount }).ToList();
+            string charName = _pendingCharName;
+            var stages = _pendingCharBundle.Select(b => CommandOrchestrator.CreateStageFromTargetOption(b)).ToList();
+            var effMode = confirmMode != DispatchScheduleMode.Default ? confirmMode : _pendingScheduleMode;
             ClearPendingContext();
-            var res = await _orchestrator.DispatchFarmPlanAsync(new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = true, Stages = stages }).ConfigureAwait(false);
-            return res.Message;
+            var plan = new FarmPlan
+            {
+                ResumeFromBreakpoint = true,
+                StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
+                Stages = stages
+            };
+            string prefix = string.IsNullOrWhiteSpace(charName)
+                ? string.Empty
+                : $"【{charName}】养成编排（{string.Join(" → ", stages.Select(s => s.GroupName))}）：";
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, effMode, prefix).ConfigureAwait(false);
         }
         if (_pendingCandidates.Count > 0)
         {
+            if (confirmMode != DispatchScheduleMode.Default) _pendingScheduleMode = confirmMode;
             return await HandleCandidateSelectionAsync(state, 1).ConfigureAwait(false);
         }
-        return "当前没有待确认的选项哦。";
+        return "当前没有待确认的选项。";
     }
 
     private async Task<string> HandleCandidateSelectionAsync(SessionSnapshot state, int oneBasedIdx)
     {
+        if (_pendingCollisionPlan != null)
+        {
+            var chosenMode = oneBasedIdx switch
+            {
+                1 => DispatchScheduleMode.Enqueue,
+                2 => DispatchScheduleMode.Interrupt,
+                3 => DispatchScheduleMode.ForceReplace,
+                _ => DispatchScheduleMode.Default
+            };
+            if (chosenMode == DispatchScheduleMode.Default)
+                return "请输入 1（排队接力）、2（插队优先）、3（立即替换），或回复「取消」。";
+
+            var plan = _pendingCollisionPlan;
+            string prefix = _pendingCollisionPrefix;
+            string suffix = _pendingCollisionSuffix;
+            ClearPendingContext();
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, chosenMode, prefix, suffix).ConfigureAwait(false);
+        }
         if (_pendingParties.Count > 0)
         {
             if (oneBasedIdx < 1 || oneBasedIdx > _pendingParties.Count)
@@ -767,7 +850,7 @@ public sealed class NaturalLanguageCommander
         if (oneBasedIdx < 1 || oneBasedIdx > _pendingCandidates.Count)
             return $"序号超出范围，请输入 1~{_pendingCandidates.Count}。";
         var chosen = _pendingCandidates[oneBasedIdx - 1];
-        var m = _pendingFarmMode;
+        var m = _pendingScheduleMode;
         int d = _pendingDuration, c = _pendingCount;
         ClearPendingContext();
         return await ExecuteResolvedTargetAsync(state, chosen, m, d, c, bypassCooldown: false).ConfigureAwait(false);
@@ -786,37 +869,48 @@ public sealed class NaturalLanguageCommander
         return res.Message;
     }
 
-    private async Task<string> HandleCharacterBuildAsync(string bgiRoot, string charName, bool autoExecute)
+    private async Task<string> HandleCharacterBuildAsync(SessionSnapshot state, string charName, bool autoExecute, DispatchScheduleMode scheduleMode = DispatchScheduleMode.Default)
     {
         var prof = CharacterMaterialCatalog.TryMatchCharacter(charName, allowLooseAlias: true);
         if (prof == null) return $"暂未收录角色「{charName}」的突破材料表，可直接发送「刷 特产名」或「刷 怪物名」启动采集。";
 
         var bundle = new List<TargetOption>();
-        var (sp, _) = _catalog.ResolveTarget(bgiRoot, prof.Specialty);
-        var (mo, _) = _catalog.ResolveTarget(bgiRoot, prof.MonsterDrop);
+        var (sp, _) = _catalog.ResolveTarget(state.BgiRootPath, prof.Specialty);
+        var (mo, _) = _catalog.ResolveTarget(state.BgiRootPath, prof.MonsterDrop);
         if (sp != null) bundle.Add(sp);
         if (mo != null) bundle.Add(mo);
 
         if (autoExecute && bundle.Count > 0)
         {
             ClearPendingContext();
-            var stages = bundle.Select(b => new FarmStage { GroupName = b.GroupName, SourceKey = b.SourceKey, RouteCount = b.EnabledPathingCount }).ToList();
-            var res = await _orchestrator.DispatchFarmPlanAsync(new FarmPlan
+            var stages = bundle.Select(b => CommandOrchestrator.CreateStageFromTargetOption(b)).ToList();
+            var plan = new FarmPlan
             {
                 ResumeFromBreakpoint = true,
                 StandbyOnComplete = _orchestrator.PendingPowerAction == PostCompletionPowerAction.None,
                 Stages = stages
-            }).ConfigureAwait(false);
-            return $"已启动【{prof.Name}】养成连刷（{string.Join(" → ", bundle.Select(b => b.GroupName))}）。\n{res.Message}";
+            };
+            string modeLabel = scheduleMode switch
+            {
+                DispatchScheduleMode.Enqueue => $"已为【{prof.Name}】排队加入养成连刷（{string.Join(" → ", bundle.Select(b => b.GroupName))}）",
+                DispatchScheduleMode.Interrupt => $"已为【{prof.Name}】插队执行养成连刷（{string.Join(" → ", bundle.Select(b => b.GroupName))}）",
+                _ => $"已启动【{prof.Name}】养成连刷（{string.Join(" → ", bundle.Select(b => b.GroupName))}）"
+            };
+            return await DispatchPlanWithCollisionGuardAsync(state, plan, scheduleMode, modeLabel).ConfigureAwait(false);
         }
 
+        ClearPendingContext();
         _pendingCharBundle = bundle;
         _pendingCharName = prof.Name;
-        _pendingParties.Clear();
+        _pendingScheduleMode = scheduleMode;
         _lastDiscussedMaterial = prof.Specialty;
         _lastContextAt = DateTime.Now;
 
-        return $"【{prof.Name}】（{prof.Region}）核心养成素材：\n• 突破特产：{prof.Specialty}\n• 怪物掉落：{prof.MonsterDrop}\n回复「全刷」或「行」一键连刷（下次可直接发「直接养 {prof.Name}」免确认启动）。";
+        string actionHint = state.IsActivelyWorking
+            ? $"当前正在执行【{state.GroupName}】，回复「排队」将【{prof.Name}】材料安全排到当前任务之后；回复「插队」优先执行；回复「替换」中止当前并立即改刷（下次也可直接发「排队 养 {prof.Name}」）。"
+            : $"回复「全刷」或「行」立即连刷（也可直接发「排队 养 {prof.Name}」或「直接养 {prof.Name}」）。";
+
+        return $"【{prof.Name}】（{prof.Region}）核心养成素材：\n• 突破特产：{prof.Specialty}\n• 怪物掉落：{prof.MonsterDrop}\n{actionHint}";
     }
 
     /// <summary>
@@ -827,7 +921,7 @@ public sealed class NaturalLanguageCommander
         string text = (rawInput ?? string.Empty).Trim(' ', '，', ',', '。', '!', '！', '?', '？');
         if (string.IsNullOrWhiteSpace(text)) return BuildContextualMenu(state);
 
-        // 1. 只发了「换队 / 切队」没带队名 -> 自动列出本号保存的队伍，回复序号一键切队
+        // 1. 只发了「换队 / 切队」没带队名 -> 自动列出本号保存的全部 6 场景队伍，回复序号一键切队
         if (text is "换队" or "切队" or "切换队伍" or "换队伍")
         {
             var pref = _settings.Current.TryGetAccountPreference(state.CurrentAccount.AccountKey);
@@ -835,13 +929,14 @@ public sealed class NaturalLanguageCommander
             if (!string.IsNullOrWhiteSpace(pref?.MiningPartyName)) list.Add(("采矿队", pref!.MiningPartyName));
             if (!string.IsNullOrWhiteSpace(pref?.CombatPartyName)) list.Add(("战斗队", pref!.CombatPartyName));
             if (!string.IsNullOrWhiteSpace(pref?.GatherPartyName)) list.Add(("采集队", pref!.GatherPartyName));
+            if (!string.IsNullOrWhiteSpace(pref?.DomainPartyName)) list.Add(("秘境队", pref!.DomainPartyName));
+            if (!string.IsNullOrWhiteSpace(pref?.BossPartyName)) list.Add(("首领队", pref!.BossPartyName));
+            if (!string.IsNullOrWhiteSpace(pref?.FriendshipPartyName)) list.Add(("好感队", pref!.FriendshipPartyName));
             if (list.Count == 0)
                 return "当前账号尚未配置常用队伍。发送「换队 队伍名」可直接切换，或发「设置挖矿队 队伍名」保存常用队。";
 
+            ClearPendingContext();
             _pendingParties = list.Select(x => x.Name).ToList();
-            _pendingCandidates.Clear();
-            _pendingCharBundle.Clear();
-            _pendingCooldownTarget = null;
             _lastContextAt = DateTime.Now;
 
             var sb = new StringBuilder();
@@ -854,7 +949,7 @@ public sealed class NaturalLanguageCommander
         // 2. 手机查询当前版本信息
         if (text is "版本" or "版本号" or "检查更新" or "查版本")
         {
-            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "2.3.0";
+            string ver = typeof(NaturalLanguageCommander).Assembly.GetName().Version?.ToString(3) ?? "3.0.1";
             return $"当前版本：BetterGI Companion v{ver}\n已启用启动及每 6 小时自动检查更新（开源仓库：{_settings.Current.UpdateRepoOwnerAndName}）。";
         }
 
@@ -864,7 +959,7 @@ public sealed class NaturalLanguageCommander
             var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: true);
             if (ch != null)
             {
-                return await HandleCharacterBuildAsync(state.BgiRootPath, ch.Name, autoExecute: false).ConfigureAwait(false);
+                return await HandleCharacterBuildAsync(state, ch.Name, autoExecute: false).ConfigureAwait(false);
             }
 
             // 4. 裸发已知材料/怪物/矿石/配置组名（如直接发「慕风蘑菇」「水晶块」）-> 智能推荐一键开刷
@@ -872,13 +967,9 @@ public sealed class NaturalLanguageCommander
             var hitList = exact != null ? new List<TargetOption> { exact } : cands.Take(5).ToList();
             if (hitList.Count > 0)
             {
+                ClearPendingContext();
                 _pendingCandidates = hitList;
-                _pendingFarmMode = IntentKind.FarmStart;
-                _pendingDuration = 0;
-                _pendingCount = 0;
-                _pendingCooldownTarget = null;
-                _pendingCharBundle.Clear();
-                _pendingParties.Clear();
+                _pendingScheduleMode = DispatchScheduleMode.Default;
                 _lastContextAt = DateTime.Now;
 
                 var sb = new StringBuilder();
@@ -1064,8 +1155,8 @@ public sealed class NaturalLanguageCommander
                "• 刷 慕风蘑菇 和 风车菊 / 先刷 虹灵的净土 4次 再刷 植绒草\n" +
                "• 跑 尘歌壶洞天百宝购买 / 列出 秘境 / 列出 脚本 / 列出 特产\n" +
                "• 插队 风车菊 / 排队 钩钩果 / 跳过 / 撤回\n\n" +
-               "4. 角色养成与背包盘点\n" +
-               "• 养 阿罗夏（查看材料）/ 直接养 阿罗夏（一键连刷）\n" +
+               "4. 角色养成与背包盘点（支持排队/插队防冲撞）\n" +
+               "• 养 仆人（查材料）/ 排队 养 仆人 / 插队 养 阿罗夏 / 直接养 阿罗夏\n" +
                "• 谁用 植绒草 / 查背包 植绒草\n\n" +
                "5. 分账号 6 场景队伍与草神路线\n" +
                "• 换队 / 换队 队伍名 / 查配队\n" +
@@ -1190,15 +1281,20 @@ public sealed class NaturalLanguageCommander
         return set.ToList();
     }
 
-    private bool HasAnyPending() => _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0 || _pendingParties.Count > 0;
+    private bool HasAnyPending() => _pendingCollisionPlan != null || _pendingCooldownTarget != null || _pendingCandidates.Count > 0 || _pendingCharBundle.Count > 0 || _pendingParties.Count > 0;
 
     private void ClearPendingContext()
     {
+        _pendingCollisionPlan = null;
+        _pendingCollisionSummary = string.Empty;
+        _pendingCollisionPrefix = string.Empty;
+        _pendingCollisionSuffix = string.Empty;
         _pendingCooldownTarget = null;
         _pendingCandidates.Clear();
         _pendingCharBundle.Clear();
         _pendingParties.Clear();
         _pendingCharName = string.Empty;
+        _pendingScheduleMode = DispatchScheduleMode.Default;
         _lastContextAt = DateTime.MinValue;
     }
 

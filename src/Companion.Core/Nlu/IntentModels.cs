@@ -54,6 +54,17 @@ public enum IntentKind
 }
 
 /// <summary>
+/// 调度执行时机模式（与具体业务意图正交解耦：支持「排队/插队/替换 × 养角色/秘境/地脉/首领/材料/历练点」任意组合！）
+/// </summary>
+public enum DispatchScheduleMode
+{
+    Default = 0,
+    Enqueue = 1,
+    Interrupt = 2,
+    ForceReplace = 3
+}
+
+/// <summary>
 /// 多目标连刷中的单个阶段槽位（如「先刷水晶块30分钟，再刷慕风蘑菇50个」）
 /// </summary>
 public sealed record FarmTargetSegment(string TargetQuery, int DurationMinutes = 0, int TargetCount = 0);
@@ -65,6 +76,10 @@ public sealed class ExtractedSlots
 {
     public string RawInput { get; set; } = string.Empty;
     public string NormalizedText { get; set; } = string.Empty;
+    /// <summary>正交抽取的调度执行时机（默认 / 排队接力 / 插队优先 / 强制替换）</summary>
+    public DispatchScheduleMode ScheduleMode { get; set; } = DispatchScheduleMode.Default;
+    /// <summary>剥离「排队/插队/替换/刷完这个再」等调度时机前缀后的核心业务文本</summary>
+    public string CoreActionText { get; set; } = string.Empty;
 
     public bool IsConceptQuestion { get; set; }
     public bool HasNegationBeforeAction { get; set; }

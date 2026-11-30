@@ -434,4 +434,59 @@ public sealed class CoreDomainTests
         Assert.Equal(IntentKind.StartMultiAccountAutopilot, apCmd.Primary.Kind);
         Assert.Equal(PostCompletionPowerAction.Shutdown, apCmd.Slots.PostPowerAction);
     }
+
+    [Fact]
+    public void V301_OrthogonalScheduleModes_EnqueueInterruptReplace_AcrossAllIntents()
+    {
+        // 1. 「排队养仆人」「排队 养 仆人」「刷完这个去养仆人」均精准解析为角色养成 + 排队模式 + 直接执行
+        foreach (string phrase in new[] { "排队养仆人", "排队 养 仆人", "刷完这个去养仆人", "稍后养仆人" })
+        {
+            var r = IntentPipeline.Parse(phrase, TestAliases);
+            Assert.Equal(IntentKind.QueryCharacterBuild, r.Primary.Kind);
+            Assert.Equal(DispatchScheduleMode.Enqueue, r.Slots.ScheduleMode);
+            Assert.True(r.Slots.AutoExecuteCharacterBuild);
+            Assert.Equal("阿蕾奇诺", r.Slots.FarmTargetQuery);
+        }
+
+        // 2. 「插队 养 阿罗夏」
+        var intChar = IntentPipeline.Parse("插队 养 阿罗夏", TestAliases);
+        Assert.Equal(IntentKind.QueryCharacterBuild, intChar.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Interrupt, intChar.Slots.ScheduleMode);
+        Assert.True(intChar.Slots.AutoExecuteCharacterBuild);
+        Assert.Equal("阿罗夏", intChar.Slots.FarmTargetQuery);
+
+        // 3. 「排队 领历练点」「排队 打 4 把 虹灵的净土」「改刷 慕风蘑菇」
+        var enqClaim = IntentPipeline.Parse("排队 领历练点", TestAliases);
+        Assert.Equal(IntentKind.ClaimDailyRewards, enqClaim.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Enqueue, enqClaim.Slots.ScheduleMode);
+
+        var enqDom = IntentPipeline.Parse("排队 打 4 把 虹灵的净土", TestAliases);
+        Assert.Equal(IntentKind.FarmEnqueue, enqDom.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Enqueue, enqDom.Slots.ScheduleMode);
+        Assert.Equal(4, enqDom.Slots.TargetCount);
+        Assert.Equal("虹灵的净土", enqDom.Slots.FarmTargetQuery);
+
+        var repFarm = IntentPipeline.Parse("改刷 慕风蘑菇", TestAliases);
+        Assert.Equal(IntentKind.FarmStart, repFarm.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.ForceReplace, repFarm.Slots.ScheduleMode);
+        Assert.Equal("慕风蘑菇", repFarm.Slots.FarmTargetQuery);
+
+        // 4. 上下文待确认时回复「排队 / 插队 / 替换」
+        var cEnq = IntentPipeline.Parse("排队", TestAliases, hasFreshPendingContext: true);
+        Assert.Equal(IntentKind.ConfirmPending, cEnq.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Enqueue, cEnq.Slots.ScheduleMode);
+
+        var cInt = IntentPipeline.Parse("插队", TestAliases, hasFreshPendingContext: true);
+        Assert.Equal(IntentKind.ConfirmPending, cInt.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.Interrupt, cInt.Slots.ScheduleMode);
+
+        var cRep = IntentPipeline.Parse("替换", TestAliases, hasFreshPendingContext: true);
+        Assert.Equal(IntentKind.ConfirmPending, cRep.Primary.Kind);
+        Assert.Equal(DispatchScheduleMode.ForceReplace, cRep.Slots.ScheduleMode);
+
+        // 5. 「刷完关机」绝不被误吞为排队前缀
+        var pwr = IntentPipeline.Parse("刷完关机", TestAliases);
+        Assert.Equal(IntentKind.SetPostPowerAction, pwr.Primary.Kind);
+        Assert.Equal(PostCompletionPowerAction.Shutdown, pwr.Slots.PostPowerAction);
+    }
 }

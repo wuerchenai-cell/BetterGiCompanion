@@ -12,11 +12,17 @@ namespace Companion.Core.Nlu;
 /// </summary>
 public static partial class IntentPipeline
 {
-    [GeneratedRegex(@"^(?:先?插个?队|先刷|优先刷)\s*(?:刷|采|打|挖)?\s*(.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:先?插个?队|优先(?:刷|打|采|养|执行)?)\s*(.+)$", RegexOptions.Compiled)]
     private static partial Regex InterruptPrefixRegex();
 
-    [GeneratedRegex(@"^(?:排队|接着刷|稍后刷|后面刷)\s*(?:刷|采|打|挖)?\s*(.+)$", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:排队|加入队列|加到队列|接着|稍后|后面|等会儿?|待会儿?|(?:刷完|跑完|打完|采完)(?:这个|当前|这把|这条)(?:再|去|就)?|完成后(?:再|去))\s*(.+)$", RegexOptions.Compiled)]
     private static partial Regex EnqueuePrefixRegex();
+
+    [GeneratedRegex(@"^(?:改刷|换刷|直接替换(?:为|成)?|强制替换(?:为|成)?|立即替换(?:为|成)?|替换(?:为|成)?|顶掉(?:改刷|换成)?|(?:别刷了|不刷当前)(?:去|改)?)\s*(.+)$", RegexOptions.Compiled)]
+    private static partial Regex ForceReplacePrefixRegex();
+
+    [GeneratedRegex(@"^先刷\s*(.+)$", RegexOptions.Compiled)]
+    private static partial Regex FirstFarmPrefixRegex();
 
     [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|帮我刷|给我刷|连刷|刷一下|采一下|打一下|先刷|运行|执行|跑一下|跑|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^。；;！!]+)", RegexOptions.Compiled)]
     private static partial Regex FarmActionRegex();
@@ -220,13 +226,31 @@ public static partial class IntentPipeline
             }
         }
 
-        // 守卫 4：有未过期上下文时的肯定确认/取消/序号选择（Bug-12）
+        // 守卫 4：有未过期上下文时的肯定确认/排队/插队/替换/取消/序号选择（Bug-12 + 防冲撞单指决策）
         string compact = text.Replace("，", "").Replace(",", "").Replace("！", "").Replace("!", "").Replace("。", "");
         if (hasFreshPendingContext)
         {
             if (slots.SelectedCandidateNumber.HasValue)
             {
                 intents.Add(new ParsedIntent(IntentKind.SelectCandidateNumber, 1.0, "PendingCandidateNum", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
+            if (compact is "排队" or "排队刷" or "排队接力" or "加入队列" or "加到队列" or "排后面")
+            {
+                slots.ScheduleMode = DispatchScheduleMode.Enqueue;
+                intents.Add(new ParsedIntent(IntentKind.ConfirmPending, 1.0, "PendingConfirmEnqueue", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
+            if (compact is "插队" or "插队刷" or "插队优先" or "优先刷")
+            {
+                slots.ScheduleMode = DispatchScheduleMode.Interrupt;
+                intents.Add(new ParsedIntent(IntentKind.ConfirmPending, 1.0, "PendingConfirmInterrupt", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
+            if (compact is "替换" or "立即替换" or "强制替换" or "直接替换" or "覆盖" or "顶掉")
+            {
+                slots.ScheduleMode = DispatchScheduleMode.ForceReplace;
+                intents.Add(new ParsedIntent(IntentKind.ConfirmPending, 1.0, "PendingConfirmReplace", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
             if (ConfirmWords.Any(w => string.Equals(compact, w, StringComparison.OrdinalIgnoreCase)) ||
@@ -240,6 +264,22 @@ public static partial class IntentPipeline
                 intents.Add(new ParsedIntent(IntentKind.CancelPending, 1.0, "PendingCancel", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
+        }
+
+        // 正交抽取调度时机前缀（使「排队/插队/改刷」可与「养角色 / 历练点 / 幽境危战 / 秘境 / 地脉 / 首领 / 连刷 / 单材料」任意组合！）
+        string coreText = ExtractDispatchScheduleMode(text, slots);
+        slots.CoreActionText = coreText;
+
+        // 守卫 4b：支持「排队 领历练点」「插队 打幽境危战」等带调度前缀的快捷日常指令
+        if (coreText is "领历练点" or "领取历练点" or "领取历练点奖励" or "领日常" or "领日常奖励" or "领委托奖励")
+        {
+            intents.Add(new ParsedIntent(IntentKind.ClaimDailyRewards, 0.98, "ClaimDailyRewards", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        if (coreText is "幽境危战" or "打幽境危战" or "刷幽境危战" or "自动幽境危战")
+        {
+            intents.Add(new ParsedIntent(IntentKind.RunAutoStygian, 0.98, "RunAutoStygian", slots));
+            return BuildReport(rawInput, text, slots, intents);
         }
 
         // 守卫 5：删除队列 / 备注设置 / 换队
@@ -290,31 +330,41 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 8：角色培养查询 & 谁用材料查询（受 Bug-16 严格外号守卫保护）
-        var whoUsesM = WhoUsesRegex().Match(text);
+        // 守卫 8：角色培养查询 & 谁用材料查询（支持正交组合：排队养仆人 / 排队 养 仆人 / 插队养阿罗夏 / 刷完这个去养仆人！）
+        var whoUsesM = WhoUsesRegex().Match(coreText);
         if (whoUsesM.Success)
         {
             slots.FarmTargetQuery = whoUsesM.Groups[1].Value.Trim();
             intents.Add(new ParsedIntent(IntentKind.QueryWhoUsesMaterial, 0.95, "WhoUsesMaterial", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
-        bool isDirectCharFarm = text.StartsWith("直接养", StringComparison.Ordinal) ||
-                                text.StartsWith("一键养", StringComparison.Ordinal) ||
-                                text.Contains("材料全刷", StringComparison.Ordinal) ||
-                                text.Contains("全刷材料", StringComparison.Ordinal) ||
-                                (text.StartsWith("给", StringComparison.Ordinal) && text.Contains("刷材料", StringComparison.Ordinal));
-        if (isDirectCharFarm || text.Contains("突破") || text.Contains("培养") || text.Contains("要啥材料") || text.Contains("用啥材料") || text.StartsWith("养"))
+        // 剥离「去养 / 帮我养」中的轻动词前缀以统一识别角色养成
+        string charProbe = Regex.Replace(coreText, @"^(?:去|帮我|给我|继续)?\s*", "");
+        bool isDirectCharFarm = charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
+                                charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
+                                charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
+                                charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
+                                (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
+                                slots.ScheduleMode != DispatchScheduleMode.Default; // 带明确「排队/插队/改刷」即表示直接执行养成编排！
+        if (charProbe.StartsWith("直接养", StringComparison.Ordinal) ||
+            charProbe.StartsWith("一键养", StringComparison.Ordinal) ||
+            charProbe.Contains("材料全刷", StringComparison.Ordinal) ||
+            charProbe.Contains("全刷材料", StringComparison.Ordinal) ||
+            (charProbe.StartsWith("给", StringComparison.Ordinal) && charProbe.Contains("刷材料", StringComparison.Ordinal)) ||
+            charProbe.Contains("突破") || charProbe.Contains("培养") || charProbe.Contains("要啥材料") || charProbe.Contains("用啥材料") || charProbe.StartsWith("养"))
         {
-            var ch = CharacterMaterialCatalog.TryMatchCharacter(text, allowLooseAlias: true);
+            var ch = CharacterMaterialCatalog.TryMatchCharacter(charProbe, allowLooseAlias: true);
             if (ch != null)
             {
                 slots.FarmTargetQuery = ch.Name;
                 slots.AutoExecuteCharacterBuild = isDirectCharFarm;
                 intents.Add(new ParsedIntent(IntentKind.QueryCharacterBuild, 0.95, isDirectCharFarm ? "CharacterBuildDirect" : "CharacterBuild", slots));
+                if (slots.PostPowerAction.HasValue)
+                    intents.Add(new ParsedIntent(IntentKind.SetPostPowerAction, 0.94, "PostPowerActionWithCharBuild", slots));
                 return BuildReport(rawInput, text, slots, intents);
             }
-            // 即使未来遇到尚未录入的新角色，发送「养 xxx / xxx 突破」也不再装糊涂回「没听懂」，而是明确交由角色培养处理器给出友好提示！
-            string fallbackChar = text
+            // 即使未来遇到尚未录入的新角色，发送「养 xxx / 排队养 xxx」也不再装糊涂回「没听懂」，而是明确交由角色培养处理器给出友好提示！
+            string fallbackChar = charProbe
                 .Replace("培养", "").Replace("突破材料", "").Replace("突破", "")
                 .Replace("要啥材料", "").Replace("用啥材料", "").Replace("刷材料", "").Replace("材料全刷", "").Replace("材料", "");
             foreach (string pre in new[] { "直接养", "一键养", "我要养", "帮我养", "帮我把", "想养", "养", "给" })
@@ -344,9 +394,14 @@ public static partial class IntentPipeline
         if (slots.WantStatus) intents.Add(new ParsedIntent(IntentKind.Status, 0.95, "StatusQuery", slots));
         if (slots.WantScreenshot) intents.Add(new ParsedIntent(IntentKind.Screenshot, 0.95, "ScreenshotQuery", slots));
 
-        // 提取刷取目标（严格受否定句守卫约束：Bug-24 「不要刷植绒草」绝不开刷！）
+        // 提取刷取目标（严格受否定句守卫约束：Bug-24 「不要刷植绒草」绝不开刷！自动继承正交调度模式）
         bool hasFarmAction = false;
-        IntentKind farmKind = IntentKind.FarmStart;
+        IntentKind farmKind = slots.ScheduleMode switch
+        {
+            DispatchScheduleMode.Enqueue => IntentKind.FarmEnqueue,
+            DispatchScheduleMode.Interrupt => IntentKind.FarmInterrupt,
+            _ => IntentKind.FarmStart
+        };
         if (!slots.HasNegationBeforeAction)
         {
             if (!string.IsNullOrWhiteSpace(slots.OneDragonConfig))
@@ -362,31 +417,33 @@ public static partial class IntentPipeline
                 }
                 else
                 {
-                    intents.Add(new ParsedIntent(IntentKind.FarmStart, 0.95, "SoloTaskStart", slots));
+                    intents.Add(new ParsedIntent(farmKind, 0.95, "SoloTaskStart", slots));
                 }
                 hasFarmAction = true;
             }
             else
             {
-                var intM = InterruptPrefixRegex().Match(text);
-                var enqM = EnqueuePrefixRegex().Match(text);
                 string? rawFarmTarget = null;
-                if (intM.Success)
+                if (slots.ScheduleMode != DispatchScheduleMode.Default)
                 {
-                    farmKind = IntentKind.FarmInterrupt;
-                    rawFarmTarget = intM.Groups[1].Value;
-                }
-                else if (enqM.Success)
-                {
-                    farmKind = IntentKind.FarmEnqueue;
-                    rawFarmTarget = enqM.Groups[1].Value;
+                    var fmCore = FarmActionRegex().Match(coreText);
+                    rawFarmTarget = fmCore.Success ? fmCore.Groups[1].Value : coreText;
                 }
                 else
                 {
-                    var fm = FarmActionRegex().Match(text);
-                    if (fm.Success)
+                    var firstM = FirstFarmPrefixRegex().Match(coreText);
+                    if (firstM.Success)
                     {
-                        rawFarmTarget = fm.Groups[1].Value;
+                        farmKind = IntentKind.FarmInterrupt;
+                        rawFarmTarget = firstM.Groups[1].Value;
+                    }
+                    else
+                    {
+                        var fm = FarmActionRegex().Match(coreText);
+                        if (fm.Success)
+                        {
+                            rawFarmTarget = fm.Groups[1].Value;
+                        }
                     }
                 }
 
@@ -399,7 +456,7 @@ public static partial class IntentPipeline
                     if (multiSegs.Count >= 2)
                     {
                         // 「先刷 A 再刷 B」属于有序多段连刷，而非插队（仅显式带「插队」才走插队）
-                        if (farmKind == IntentKind.FarmInterrupt && !text.Contains("插队", StringComparison.Ordinal) && !text.Contains("插个队", StringComparison.Ordinal))
+                        if (farmKind == IntentKind.FarmInterrupt && slots.ScheduleMode != DispatchScheduleMode.Interrupt)
                         {
                             farmKind = IntentKind.FarmStart;
                         }
@@ -522,6 +579,46 @@ public static partial class IntentPipeline
         s = Regex.Replace(s, @"^(?:去|到)?(?:蒙德|璃月|稻妻|须弥|枫丹|纳塔|挪德卡莱|至冬)(?:采集|采|刷|打|挖)?", "");
         s = Regex.Replace(s, @"\s+", " ").Trim();
         return s;
+    }
+
+    private static string ExtractDispatchScheduleMode(string text, ExtractedSlots slots)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+
+        var intM = InterruptPrefixRegex().Match(text);
+        if (intM.Success)
+        {
+            string rest = intM.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(rest))
+            {
+                slots.ScheduleMode = DispatchScheduleMode.Interrupt;
+                return rest;
+            }
+        }
+
+        var enqM = EnqueuePrefixRegex().Match(text);
+        if (enqM.Success)
+        {
+            string rest = enqM.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(rest) && rest is not ("关机" or "休眠" or "停" or "暂停" or "停止"))
+            {
+                slots.ScheduleMode = DispatchScheduleMode.Enqueue;
+                return rest;
+            }
+        }
+
+        var repM = ForceReplacePrefixRegex().Match(text);
+        if (repM.Success)
+        {
+            string rest = repM.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(rest))
+            {
+                slots.ScheduleMode = DispatchScheduleMode.ForceReplace;
+                return rest;
+            }
+        }
+
+        return text;
     }
 
     private static NluResolutionReport BuildReport(string raw, string norm, ExtractedSlots slots, List<ParsedIntent> intents)

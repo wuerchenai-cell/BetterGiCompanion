@@ -88,7 +88,8 @@ public partial class App : System.Windows.Application
             settingsStore.Save();
         }
 
-        logger.Info("App", $"BetterGI Companion Studio V2.0 启动成功 (DataDir={dataDir}, BgiRoot={bgiRoot})");
+        var updSvc = _services.GetRequiredService<IAppUpdateService>();
+        logger.Info("App", $"BetterGI Companion v{updSvc.CurrentVersion} 启动成功 (DataDir={dataDir}, BgiRoot={bgiRoot})");
 
         // 4. 自动部署最新 V4 调度引擎（受版本守卫保护，绝不降级回写！）
         if (BetterGiEnvironmentService.IsValidBgiRoot(bgiRoot))
