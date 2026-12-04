@@ -25,27 +25,76 @@
                 </StackPanel>
             </DockPanel>
 
-            <!-- 环境初始化提醒（仅缺失配置/路线时展示） -->
+            <!-- 环境初始化分流引导（证据 1 & 2：缺 BetterGI 宿主时聚焦装/选，有宿主后再展开采集缺项并允许先跳去连手机 QQ） -->
             <Border Visibility="{Binding NeedsQuickSetup, Converter={StaticResource BoolToVis}}"
                     Background="#23201A" BorderBrush="#5C4A22" BorderThickness="1"
-                    CornerRadius="7" Padding="14,10" Margin="0,0,0,12">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    CornerRadius="7" Padding="14,11" Margin="0,0,0,12">
+                <StackPanel>
+                    <TextBlock Text="{Binding QuickSetupHeadline}" Foreground="#FBBF24" FontSize="12.5" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding QuickSetupHint}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,9" />
+
+                    <!-- 态 A：未找到 BetterGI.exe → 安装/定位分流 -->
+                    <WrapPanel Visibility="{Binding IsMissingBetterGiHost, Converter={StaticResource BoolToVis}}">
+                        <ui:Button Appearance="Primary" Padding="13,5" Margin="0,0,8,0"
+                                   Command="{Binding OpenBetterGiDownloadCommand}">
+                            <TextBlock Text="还没安装 · 下载 BetterGI" FontSize="12" FontWeight="SemiBold" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="12,5" Margin="0,0,8,0"
+                                   Command="{Binding SelectBetterGiFolderCommand}">
+                            <TextBlock Text="已安装 · 选择 BetterGI 文件夹" FontSize="12" />
+                        </ui:Button>
+                        <ui:Button Appearance="Secondary" Padding="11,5"
+                                   Command="{Binding ReDetectEnvironmentCommand}">
+                            <TextBlock Text="重新检测" FontSize="12" />
+                        </ui:Button>
+                    </WrapPanel>
+
+                    <!-- 态 B：已找到 BetterGI.exe → 一键初始化 / 同步路线库 / 先去连手机 QQ -->
+                    <WrapPanel Visibility="{Binding HasOtherSetupIssues, Converter={StaticResource BoolToVis}}">
+                        <ui:Button Appearance="Primary" Padding="13,5" Margin="0,0,8,0"
+                                   Command="{Binding OneClickAutoSetupCommand}">
+                            <TextBlock Text="一键初始化" FontSize="12" FontWeight="SemiBold" />
+                        </ui:Button>
                         <ui:Button Visibility="{Binding NeedsPathingSync, Converter={StaticResource BoolToVis}}"
                                    Appearance="Secondary" Padding="11,5" Margin="0,0,8,0"
                                    Command="{Binding SyncOfficialScriptsCommand}">
                             <TextBlock Text="{Binding SyncScriptsBtnText}" FontSize="12" />
                         </ui:Button>
-                        <ui:Button Appearance="Primary" Padding="13,5" VerticalAlignment="Center"
-                                   Command="{Binding OneClickAutoSetupCommand}">
-                            <TextBlock Text="一键初始化" FontSize="12" FontWeight="SemiBold" />
+                        <ui:Button Appearance="Secondary" Padding="11,5"
+                                   Command="{Binding GoToRemoteBotCommand}">
+                            <TextBlock Text="先去连手机 QQ（可跳过采集初始化）" FontSize="12" />
                         </ui:Button>
-                    </StackPanel>
-                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-                        <TextBlock Text="检测到运行环境尚未完成初始化" Foreground="#FBBF24" FontSize="12.5" FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding QuickSetupHint}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" Margin="0,2,0,0" />
-                    </StackPanel>
-                </DockPanel>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- 出门前就绪与手机 QQ 三步往返卡片（证据 3：真正绑定展示 DepartureReadinessSummary） -->
+            <Border Style="{StaticResource StudioCardBorder}" Padding="14,10" Margin="0,0,0,12">
+                <StackPanel>
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                            <ui:Button Appearance="Secondary" Padding="10,4" Margin="0,0,6,0"
+                                       Command="{Binding GoToRemoteBotCommand}">
+                                <TextBlock Text="远程控制" FontSize="11.5" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Padding="10,4"
+                                       Command="{Binding GoToSettingsCommand}">
+                                <TextBlock Text="系统设置" FontSize="11.5" />
+                            </ui:Button>
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="出门前就绪状态与手机 QQ 联调" Foreground="#ECEFF4" FontSize="12.5" FontWeight="SemiBold" />
+                            <TextBlock Text="{Binding DepartureReadinessSummary}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            <TextBlock Text="{Binding PhoneVerificationStepsText}" Foreground="#93C5FD" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Visibility="{Binding IsQqReadyWaitingPhoneTest, Converter={StaticResource BoolToVis}}"
+                            Background="#14261E" BorderBrush="#22543D" BorderThickness="1"
+                            CornerRadius="6" Padding="10,7" Margin="0,8,0,0">
+                        <TextBlock Text="{Binding QqNextStepHint}" Foreground="#A7F3D0" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
             </Border>
 
             <!-- 操作状态反馈条 -->

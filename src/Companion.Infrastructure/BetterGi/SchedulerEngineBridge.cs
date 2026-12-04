@@ -24,19 +24,39 @@ namespace Companion.Infrastructure.BetterGi;
 public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
 {
     public const string JsFolderName = "HudTimeScheduler";
-    public const int CurrentEngineVersion = 9;
+    public const int CurrentEngineVersion = 11;
+    public const int MaxUnackedCommands = 100;
+    private const int MaxRetainedAckedCommands = 20;
     public static readonly string[] BundledAutoFightFiles =
     {
         "通用全角色循环(伴随内置).txt",
         "通用草神采集护航(伴随内置).txt",
         "通用挖矿护盾队(伴随内置).txt"
     };
-    public string ScriptGroupName => "定时分段排班";
+    public string ScriptGroupName => ScheduleConstants.SchedulerGroupName;
+
+    static SchedulerEngineBridge()
+    {
+        // F01：由基础设施层统一注入路线文件读取器，确保 Companion.Core 零文件 IO 依赖
+        NahidaBagSyncAdvisor.RouteContentReader = ReadAutoPathingRouteContent;
+    }
+
+    public static string? ReadAutoPathingRouteContent(string bgiRoot, string relativeRoutePath)
+    {
+        if (string.IsNullOrWhiteSpace(bgiRoot) || string.IsNullOrWhiteSpace(relativeRoutePath)) return null;
+        string autoPathingRoot = Path.Combine(bgiRoot, "User", "AutoPathing");
+        if (!Directory.Exists(autoPathingRoot)) return null;
+        string fullPath = Path.Combine(autoPathingRoot, relativeRoutePath.Replace('/', Path.DirectorySeparatorChar));
+        if (!File.Exists(fullPath)) return null;
+        return File.ReadAllText(fullPath, Encoding.UTF8);
+    }
 
     private readonly string _dataDirectory;
     private readonly ITargetCatalogProvider _catalog;
     private readonly IAuditLogger _logger;
     private readonly object _queueLock = new();
+    private readonly object _rtCacheLock = new();
+    private readonly Dictionary<string, (SchedulerRuntimeState State, DateTime ReadAtUtc)> _lastValidRuntimeCache = new(StringComparer.OrdinalIgnoreCase);
 
     public SchedulerEngineBridge(string dataDirectory, ITargetCatalogProvider catalog, IAuditLogger logger)
     {
@@ -99,8 +119,17 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             foreach (string fileName in BundledAutoFightFiles)
             {
                 string targetPath = Path.Combine(combatDir, fileName);
-                if (!forceOverwrite && File.Exists(targetPath)) continue;
                 string content = ReadEmbeddedText($"Companion.BundledAssets.AutoFight.{fileName}");
+                if (!forceOverwrite && File.Exists(targetPath))
+                {
+                    // 仅当文件保留伴随内置头注释且内容落后于最新内置清单时热更新（避免覆盖用户完全自定义的策略）
+                    string existing = File.ReadAllText(targetPath, Encoding.UTF8);
+                    bool isCompanionManaged = existing.StartsWith("// BetterGI Companion 内置", StringComparison.Ordinal);
+                    if (!isCompanionManaged || string.Equals(existing.Replace("\r\n", "\n"), content.Replace("\r\n", "\n"), StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                }
                 AtomicFileStore.WriteAllTextAtomic(targetPath, content);
                 deployed++;
             }
@@ -135,8 +164,13 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             {
                 foreach (var stage in plan.Stages)
                 {
+                    if (string.IsNullOrWhiteSpace(stage.StageId)) stage.StageId = Guid.NewGuid().ToString("N")[..12];
                     var built = BuildRuntimeStage(bgiRoot, stage, plan.EnableBagSync, plan.PreferNahidaRoutes);
                     if (!built.Ok || built.Data == null) return OperationResult<bool>.Fail(built.Message, built.ErrorCode);
+                    built.Data["stageId"] = stage.StageId;
+                    if (!string.IsNullOrWhiteSpace(stage.OperationId))
+                        built.Data["operationId"] = stage.OperationId;
+                    built.Data["requirePartySwitch"] = stage.RequirePartySwitch;
                     runtimeStages.Add(built.Data);
                 }
             }
@@ -160,11 +194,12 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 AtomicFileStore.WriteAllTextAtomic(planFile, JsonSerializer.Serialize(plan, AtomicFileStore.PrettyJson));
             }
 
-            string planSignature = ComputePlanSignature(runtimeStages);
+            string planSignature = ComputePlanSignature(runtimeStages, plan.OwnerAccountKey);
             var schedulePayload = new Dictionary<string, object?>
             {
                 ["version"] = CurrentEngineVersion,
                 ["updatedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                ["ownerAccountKey"] = plan.OwnerAccountKey ?? string.Empty,
                 ["planSignature"] = planSignature,
                 ["resumeFromBreakpoint"] = plan.ResumeFromBreakpoint,
                 ["standbyOnComplete"] = plan.StandbyOnComplete,
@@ -177,6 +212,9 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 Path.Combine(jsDir, "schedule.json"),
                 JsonSerializer.Serialize(schedulePayload, AtomicFileStore.PrettyJson));
 
+            // 实机 Bug #1a 修复：每次冷部署全新 schedule.json 时自动推进 command_queue.json 世代并清空上一次任务的陈旧残留指令（防止前一次未执行的 SWITCH_PARTY 在新任务里诈尸串切！）
+            RotateCommandQueueGenerationLocked(jsDir);
+
             bool createdGroup = EnsureSchedulerScriptGroup(bgiRoot);
             return OperationResult<bool>.Success(createdGroup, $"已部署 {runtimeStages.Count} 段排班");
         }
@@ -187,20 +225,26 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
     }
 
     /// <summary>
-    /// 计算排班内容的确定性指纹（仅依赖阶段语义，不依赖 updatedAt 时间戳）：
-    /// 即使同排班计划被用户从主控台或 QQ 再次下发（刷新了 updatedAt），只要内容一致即可自动续跑被 F10 中断的现场！
+    /// A05 修复：对规范化完整计划（含全部路线列表、周日序号、树脂开关、区服/国家与所属账号）计算确定性签名，
+    /// 彻底避免中间路线或周日序号修改时误复用旧中断现场。
     /// </summary>
-    public static string ComputePlanSignature(IReadOnlyList<Dictionary<string, object>> runtimeStages)
+    public static string ComputePlanSignature(IReadOnlyList<Dictionary<string, object>> runtimeStages, string? ownerAccountKey = null)
     {
         if (runtimeStages == null || runtimeStages.Count == 0) return string.Empty;
         var sb = new StringBuilder();
+        sb.Append((ownerAccountKey ?? string.Empty).Trim().ToLowerInvariant()).Append(';');
         foreach (var st in runtimeStages)
         {
             string kind = st.TryGetValue("taskKind", out var kv) ? Convert.ToString(kv) ?? "pathing" : "pathing";
             string group = st.TryGetValue("groupName", out var gv) ? Convert.ToString(gv) ?? "" : "";
             string solo = st.TryGetValue("soloTaskName", out var sv) ? Convert.ToString(sv) ?? "" : "";
             string dom = st.TryGetValue("domainName", out var dv) ? Convert.ToString(dv) ?? "" : "";
+            string sun = st.TryGetValue("sundaySelectedValue", out var snv) ? Convert.ToString(snv) ?? "" : "";
+            string salv = st.TryGetValue("autoArtifactSalvage", out var alv) && alv is bool ab && ab ? "1" : "0";
+            string frag = st.TryGetValue("allowFragileResin", out var fgv) && fgv is bool fb && fb ? "1" : "0";
             string ley = st.TryGetValue("leyLineType", out var lv) ? Convert.ToString(lv) ?? "" : "";
+            string leyCountry = st.TryGetValue("leyLineCountry", out var lcv) ? Convert.ToString(lcv) ?? "" : "";
+            string friendParty = st.TryGetValue("friendshipPartyName", out var fpv) ? Convert.ToString(fpv) ?? "" : "";
             string boss = st.TryGetValue("bossName", out var bv) ? Convert.ToString(bv) ?? "" : "";
             string rounds = st.TryGetValue("roundCount", out var rdv) ? Convert.ToString(rdv) ?? "0" : "0";
             string mins = st.TryGetValue("durationMinutes", out var mv) ? Convert.ToString(mv) ?? "0" : "0";
@@ -208,20 +252,48 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             string tCnt = st.TryGetValue("targetItemCount", out var tcv) ? Convert.ToString(tcv) ?? "0" : "0";
             string party = st.TryGetValue("partyName", out var pv) ? Convert.ToString(pv) ?? "" : "";
             int rCnt = 0;
-            string rFirst = "", rLast = "";
+            string allRoutes = "";
             if (st.TryGetValue("routes", out var rv) && rv is IEnumerable<string> routes)
             {
                 var arr = routes.ToList();
                 rCnt = arr.Count;
-                if (rCnt > 0) { rFirst = arr[0]; rLast = arr[^1]; }
+                if (rCnt > 0) allRoutes = string.Join(",", arr);
             }
-            sb.Append($"{kind}|{group}|{solo}|{dom}|{ley}|{boss}|{rounds}|{mins}|{tItem}|{tCnt}|{party}|{rCnt}|{rFirst}|{rLast};");
+            sb.Append($"{kind}|{group}|{solo}|{dom}|{sun}|{salv}|{frag}|{ley}|{leyCountry}|{friendParty}|{boss}|{rounds}|{mins}|{tItem}|{tCnt}|{party}|{rCnt}|{allRoutes};");
         }
         byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToHexString(hash)[..16];
     }
 
+    private void RotateCommandQueueGenerationLocked(string jsDir)
+    {
+        lock (_queueLock)
+        {
+            try
+            {
+                string qPath = Path.Combine(jsDir, "command_queue.json");
+                string freshGen = Guid.NewGuid().ToString("N")[..12];
+                var freshQueue = new JsonObject
+                {
+                    ["queueGeneration"] = freshGen,
+                    ["latestSeq"] = 0,
+                    ["commands"] = new JsonArray()
+                };
+                AtomicFileStore.WriteAllTextAtomic(qPath, freshQueue.ToJsonString(AtomicFileStore.PrettyJson));
+            }
+            catch { }
+        }
+    }
+
     public OperationResult EnqueueCommand(string bgiRoot, Dictionary<string, object> command)
+    {
+        var det = EnqueueCommandDetailed(bgiRoot, command);
+        return det.Ok
+            ? OperationResult.Success(det.Message, det.TraceId)
+            : OperationResult.Fail(det.Message, det.ErrorCode, det.TraceId);
+    }
+
+    public OperationResult<(string QueueGeneration, long Seq)> EnqueueCommandDetailed(string bgiRoot, Dictionary<string, object> command)
     {
         lock (_queueLock)
         {
@@ -231,30 +303,65 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 Directory.CreateDirectory(jsDir);
                 string qPath = Path.Combine(jsDir, "command_queue.json");
 
+                string queueGen = Guid.NewGuid().ToString("N")[..12];
                 long latestSeq = 0;
                 var cmds = new List<JsonNode>();
                 if (File.Exists(qPath))
                 {
                     try
                     {
-                        var root = JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8));
-                        if (root != null)
+                        string raw = AtomicFileStore.ReadAllTextSharedWithRetry(qPath) ?? File.ReadAllText(qPath, Encoding.UTF8);
+                        var root = JsonNode.Parse(raw);
+                        if (root == null) throw new JsonException("队列根节点为空");
+                        string existingGen = root["queueGeneration"]?.GetValue<string>() ?? string.Empty;
+                        if (!string.IsNullOrWhiteSpace(existingGen)) queueGen = existingGen;
+                        latestSeq = root["latestSeq"]?.GetValue<long>() ?? 0;
+                        if (root["commands"] is JsonArray arr)
                         {
-                            latestSeq = root["latestSeq"]?.GetValue<long>() ?? 0;
-                            if (root["commands"] is JsonArray arr)
+                            foreach (var item in arr)
                             {
-                                foreach (var item in arr)
-                                {
-                                    if (item != null) cmds.Add(item.DeepClone());
-                                }
+                                if (item != null) cmds.Add(item.DeepClone());
                             }
                         }
                     }
-                    catch { }
+                    catch (Exception parseEx)
+                    {
+                        // A06 修复：队列文件损坏时绝不用空队列悄悄覆盖，而是先备份损坏原件并明确返回错误！
+                        try
+                        {
+                            string corruptBak = Path.Combine(jsDir, $"command_queue.corrupt.{DateTime.Now:yyyyMMddHHmmss}.json");
+                            File.Copy(qPath, corruptBak, overwrite: true);
+                        }
+                        catch { }
+                        _logger.Error("SchedulerBridge", $"command_queue.json 损坏，已备份原件并中止写入：{parseEx.Message}");
+                        return OperationResult<(string, long)>.Fail($"命令队列文件损坏（已保留原件备份）：{parseEx.Message}", "CMD_QUEUE_CORRUPT");
+                    }
                 }
 
+                // A06 + 跨端 06 修复：严格按同一世代清理已确认旧命令；未消费达上限时触发背压！
+                var rt = ReadRuntimeState(bgiRoot);
+                bool sameGen = rt != null && Companion.Core.Operations.QueueWatermarkComparer.IsSameGeneration(queueGen, rt.QueueGeneration);
+                long ackedWatermark = sameGen ? rt!.LastHandledCmdSeq : 0;
+
+                var ackedList = new List<JsonNode>();
+                var unackedList = new List<JsonNode>();
+                foreach (var c in cmds)
+                {
+                    long s = c["seq"]?.GetValue<long>() ?? 0;
+                    if (ackedWatermark > 0 && s <= ackedWatermark) ackedList.Add(c);
+                    else unackedList.Add(c);
+                }
+
+                if (unackedList.Count >= MaxUnackedCommands)
+                {
+                    return OperationResult<(string, long)>.Fail(
+                        $"待生效热命令队列已满（{unackedList.Count}/{MaxUnackedCommands} 条未被引擎消费），已触发背压保护，请等待引擎处理或先清空队列。",
+                        "CMD_QUEUE_FULL");
+                }
+
+                // 连续单调递增序号（不依赖系统时钟回拨，且同代时严格高于已确认水位）
+                long nextSeq = Math.Max(latestSeq, ackedWatermark) + 1;
                 long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                long nextSeq = Math.Max(latestSeq + 1, nowMs);
 
                 var obj = new JsonObject();
                 foreach (var kv in command)
@@ -264,21 +371,25 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 obj["seq"] = nextSeq;
                 obj["createdAtMs"] = nowMs;
                 obj["createdAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
-                cmds.Add(obj);
+                unackedList.Add(obj);
 
-                if (cmds.Count > 40) cmds = cmds.Skip(cmds.Count - 40).ToList();
+                var trimmedAcked = ackedList.Count > MaxRetainedAckedCommands
+                    ? ackedList.Skip(ackedList.Count - MaxRetainedAckedCommands)
+                    : ackedList;
+                var finalList = trimmedAcked.Concat(unackedList).ToArray();
 
                 var outRoot = new JsonObject
                 {
+                    ["queueGeneration"] = queueGen,
                     ["latestSeq"] = nextSeq,
-                    ["commands"] = new JsonArray(cmds.ToArray())
+                    ["commands"] = new JsonArray(finalList)
                 };
                 AtomicFileStore.WriteAllTextAtomic(qPath, outRoot.ToJsonString(AtomicFileStore.PrettyJson));
-                return OperationResult.Success($"热命令 {command.GetValueOrDefault("type")} 已入队 (seq={nextSeq})");
+                return OperationResult<(string, long)>.Success((queueGen, nextSeq), $"热命令 {command.GetValueOrDefault("type")} 已入队 (gen={queueGen}, seq={nextSeq})");
             }
             catch (Exception ex)
             {
-                return OperationResult.Fail($"写入热命令失败：{ex.Message}", "CMD_QUEUE_ERR");
+                return OperationResult<(string, long)>.Fail($"写入热命令失败：{ex.Message}", "CMD_QUEUE_ERR");
             }
         }
     }
@@ -293,24 +404,27 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 if (!File.Exists(qPath)) return OperationResult<string>.Fail("当前没有待执行的排班命令可撤回。");
 
                 var rt = ReadRuntimeState(bgiRoot);
-                long handled = rt?.LastHandledCmdSeq ?? 0;
-                var root = JsonNode.Parse(File.ReadAllText(qPath, Encoding.UTF8))?.AsObject();
+                string raw = AtomicFileStore.ReadAllTextSharedWithRetry(qPath) ?? File.ReadAllText(qPath, Encoding.UTF8);
+                var root = JsonNode.Parse(raw)?.AsObject();
                 var arr = root?["commands"] as JsonArray;
                 if (root == null || arr == null || arr.Count == 0)
                     return OperationResult<string>.Fail("队列为空，无可撤回指令。");
 
+                string qGen = root["queueGeneration"]?.GetValue<string>() ?? string.Empty;
                 for (int i = arr.Count - 1; i >= 0; i--)
                 {
                     long seq = arr[i]?["seq"]?.GetValue<long>() ?? 0;
-                    if (seq > handled)
+                    bool isPending = Companion.Core.Operations.QueueWatermarkComparer.IsCommandPending(
+                        qGen, seq, rt?.QueueGeneration, rt?.LastHandledCmdSeq ?? 0, rt?.RecentCommandAcks);
+                    if (isPending)
                     {
                         string t = arr[i]?["type"]?.GetValue<string>() ?? "指令";
                         arr.RemoveAt(i);
                         AtomicFileStore.WriteAllTextAtomic(qPath, root.ToJsonString(AtomicFileStore.PrettyJson));
-                        return OperationResult<string>.Success(t, $"✅ 已成功撤回尚未执行的指令：{t}");
+                        return OperationResult<string>.Success(t, $"✅ 已从待生效队列撤回指令：{t}（seq={seq}；若引擎恰好在同毫秒前已读入内存，请以引擎下一帧状态为准）");
                     }
                 }
-                return OperationResult<string>.Fail("最近一条指令已被引擎消费执行，无法直接从队列撤回。");
+                return OperationResult<string>.Fail("撤回过迟：最近一条指令已被调度引擎读取并确认执行，无法从队列撤回。", "UNDO_TOO_LATE");
             }
             catch (Exception ex)
             {
@@ -321,18 +435,49 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
 
     public SchedulerRuntimeState? ReadRuntimeState(string bgiRoot)
     {
+        string p = Path.Combine(GetJsDir(bgiRoot), "runtime_state.json");
+        if (!File.Exists(p)) return null;
+
         try
         {
-            string p = Path.Combine(GetJsDir(bgiRoot), "runtime_state.json");
-            if (!File.Exists(p)) return null;
-            using var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var sr = new StreamReader(fs, Encoding.UTF8);
-            return JsonSerializer.Deserialize<SchedulerRuntimeState>(sr.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            string? raw = AtomicFileStore.ReadAllTextSharedWithRetry(p, maxRetries: 3);
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                var parsed = JsonSerializer.Deserialize<SchedulerRuntimeState>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (parsed != null)
+                {
+                    lock (_rtCacheLock)
+                    {
+                        _lastValidRuntimeCache[bgiRoot] = (parsed, DateTime.UtcNow);
+                    }
+                    return parsed;
+                }
+            }
         }
-        catch { return null; }
+        catch
+        {
+        }
+
+        // B02 修复：若跨进程读取恰逢写半截导致瞬时解析失败，15 秒内返回最后有效快照防状态机闪断！
+        lock (_rtCacheLock)
+        {
+            if (_lastValidRuntimeCache.TryGetValue(bgiRoot, out var cached) &&
+                (DateTime.UtcNow - cached.ReadAtUtc).TotalSeconds <= 15)
+            {
+                return cached.State;
+            }
+        }
+        return null;
     }
 
-    public IReadOnlyList<PendingEngineCommand> ReadPendingCommands(string bgiRoot, long lastHandledCmdSeq)
+    public IReadOnlyList<PendingEngineCommand> ReadPendingCommands(string bgiRoot, long lastHandledCmdSeq) =>
+        ReadPendingCommands(bgiRoot, lastHandledCmdSeq, runtimeQueueGeneration: null, runtimeAcks: null);
+
+    public IReadOnlyList<PendingEngineCommand> ReadPendingCommands(
+        string bgiRoot,
+        long lastHandledCmdSeq,
+        string? runtimeQueueGeneration,
+        IReadOnlyList<CommandAckRecord>? runtimeAcks = null)
     {
         var result = new List<PendingEngineCommand>();
         try
@@ -340,24 +485,42 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             string qPath = Path.Combine(GetJsDir(bgiRoot), "command_queue.json");
             if (!File.Exists(qPath)) return result;
 
-            string raw;
-            using (var fs = new FileStream(qPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var sr = new StreamReader(fs, Encoding.UTF8))
-            {
-                raw = sr.ReadToEnd();
-            }
+            string? raw = AtomicFileStore.ReadAllTextSharedWithRetry(qPath, maxRetries: 2);
+            if (string.IsNullOrWhiteSpace(raw)) return result;
 
             using var doc = JsonDocument.Parse(raw);
             if (!doc.RootElement.TryGetProperty("commands", out var arr) || arr.ValueKind != JsonValueKind.Array)
                 return result;
 
+            string cmdGen = doc.RootElement.TryGetProperty("queueGeneration", out var genEl)
+                ? (genEl.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             foreach (var item in arr.EnumerateArray())
             {
                 long seq = item.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out long sv) ? sv : 0;
-                if (seq <= lastHandledCmdSeq) continue;
+                // 跨端 06 修复：统一按 (queueGeneration, seq, acks) 判断是否仍待引擎消费，杜绝旧代高水位盖住新代 seq=1！
+                if (!Companion.Core.Operations.QueueWatermarkComparer.IsCommandPending(
+                        cmdGen, seq, runtimeQueueGeneration, lastHandledCmdSeq, runtimeAcks))
+                {
+                    continue;
+                }
+
+                // A06 修复：当引擎尚未发布水位（lastHandledCmdSeq==0 且同代）时，与 JS 保持一致，跳过超过 10 分钟的陈旧命令防误显示！
+                bool sameGen = Companion.Core.Operations.QueueWatermarkComparer.IsSameGeneration(cmdGen, runtimeQueueGeneration);
+                if (sameGen && lastHandledCmdSeq <= 0 &&
+                    item.TryGetProperty("createdAtMs", out var msEl) && msEl.TryGetInt64(out long createdMs) &&
+                    nowMs - createdMs > 600000)
+                {
+                    continue;
+                }
 
                 string type = item.TryGetProperty("type", out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
                 string createdAt = item.TryGetProperty("createdAt", out var cEl) ? (cEl.GetString() ?? string.Empty) : string.Empty;
+                string targetStageId = item.TryGetProperty("stageId", out var sidEl) ? (sidEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                string opId = item.TryGetProperty("operationId", out var opEl) ? (opEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                int targetIndex = item.TryGetProperty("index", out var idxValEl) && idxValEl.TryGetInt32(out int tiv) ? tiv : -1;
                 var stageNames = new List<string>();
 
                 if (item.TryGetProperty("stages", out var stArr) && stArr.ValueKind == JsonValueKind.Array)
@@ -381,18 +544,20 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 string summary = type.ToUpperInvariant() switch
                 {
                     "ENQUEUE" => $"排队接力：{string.Join(" → ", stageNames)}",
-                    "INTERRUPT" => $"插队优先：{(stageNames.Count > 0 ? stageNames[0] : "未知目标")}",
+                    "INTERRUPT" => $"插队优先：{(stageNames.Count > 0 ? string.Join(" → ", stageNames) : "未知目标")}",
                     "REPLACE_ALL" => $"替换任务：{string.Join(" → ", stageNames)}",
                     "SWITCH_PARTY" => $"切换队伍：{(item.TryGetProperty("partyName", out var pEl) ? pEl.GetString() : "")}",
                     "SKIP_STAGE" => "跳过当前阶段",
                     "RESUME_STACK" => "提前返回原挂起任务",
                     "CLEAR_QUEUE" => "清空后续排队",
-                    "REMOVE_QUEUE_AT" => $"移除排队第 {(item.TryGetProperty("index", out var idxEl) && idxEl.TryGetInt32(out int iv) ? iv + 1 : 1)} 项",
+                    "REMOVE_QUEUE_AT" => !string.IsNullOrEmpty(targetStageId)
+                        ? $"移除排队任务 ({targetStageId})"
+                        : $"移除排队第 {(targetIndex >= 0 ? targetIndex + 1 : 1)} 项",
                     "AUTO_ENTER_STANDBY" => "免密进大世界待命",
                     _ => type
                 };
 
-                result.Add(new PendingEngineCommand(seq, type, summary, createdAt, stageNames));
+                result.Add(new PendingEngineCommand(seq, type, summary, createdAt, stageNames, targetStageId, targetIndex, cmdGen, opId));
             }
         }
         catch { }
@@ -602,6 +767,8 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
                 ["groupName"] = string.IsNullOrWhiteSpace(stage.GroupName) ? $"秘境·{domain}" : stage.GroupName,
                 ["sourceKey"] = $"domain:{domain}",
                 ["domainName"] = domain,
+                ["requireExactDomain"] = stage.RequireExactDomain,
+                ["allowGenericDomainFallback"] = stage.AllowGenericDomainFallback,
                 ["roundCount"] = rounds,
                 ["sundaySelectedValue"] = stage.SundaySelectedValue > 0 ? stage.SundaySelectedValue.ToString() : string.Empty,
                 ["autoArtifactSalvage"] = stage.AutoArtifactSalvage,
@@ -726,6 +893,7 @@ public sealed class SchedulerEngineBridge : ISchedulerEngineBridge
             ["durationMinutes"] = Math.Max(0, stage.DurationMinutes),
             ["targetItemName"] = (stage.TargetItemName ?? string.Empty).Trim(),
             ["targetItemCount"] = Math.Max(0, stage.TargetItemCount),
+            ["goalMode"] = string.IsNullOrWhiteSpace(stage.GoalMode) ? "delta" : stage.GoalMode.Trim().ToLowerInvariant(),
             ["bagSyncItemName"] = bagSyncItem,
             ["bagSyncInterval"] = 5,
             ["partyName"] = Companion.Core.Nlu.SlotExtractor.SanitizePartyName(stage.PartyName),

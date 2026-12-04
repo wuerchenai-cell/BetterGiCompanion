@@ -147,6 +147,7 @@ public sealed partial class BgiLogStreamReader
     private int _thisRunSuccessCount;
     private int _thisRunIncompleteCount;
     private bool _lastRunWasIncomplete;
+    private bool _lastRunWasCancelled;
     private string _lastIncompleteReason = string.Empty;
     private DateTime? _sessionStartTime;
     private DateTime? _sessionEndTime;
@@ -155,6 +156,7 @@ public sealed partial class BgiLogStreamReader
     private double _pausedTotalSeconds;
     private int _sessionFightCount;
     private int _sessionDeathCount;
+    private DateTime? _lastDeathAt;
     private int _fightDetectOk;
     private int _fightDetectFail;
     private int _fightTimeout;
@@ -173,7 +175,6 @@ public sealed partial class BgiLogStreamReader
     private string _schedSuspendedSummary = string.Empty;
     private int _stageRouteErrorCount;
     private string _stageLastErrorReason = string.Empty;
-    private bool _stageEndedWithFailure;
     private int _consecutiveFocusMismatch;
     private string _focusBlocker = string.Empty;
     private bool _curTaskCancelledOrIncomplete;
@@ -238,7 +239,20 @@ public sealed partial class BgiLogStreamReader
             todaySlices = ledger.GetTodaySlices();
         }
 
-        var rt = _logSaysSchedulerActive ? _bridge.ReadRuntimeState(bgiRoot) : null;
+        var rawRt = _logSaysSchedulerActive ? _bridge.ReadRuntimeState(bgiRoot) : null;
+        // A08 修复：校验 runtime_state.json 鲜度（超 20 分钟无更新且非待命态视为陈旧镜像，避免重启复用过期状态）
+        bool rtIsStale = false;
+        if (rawRt != null && rawRt.UpdatedAtUtcMs > 0)
+        {
+            long ageMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - rawRt.UpdatedAtUtcMs;
+            string modeLow = (rawRt.Mode ?? string.Empty).Trim().ToLowerInvariant();
+            bool isStandbyMode = modeLow is "standby" or "gate_standby";
+            if (!isStandbyMode && ageMs > 20 * 60 * 1000)
+            {
+                rtIsStale = true;
+            }
+        }
+        var rt = rtIsStale ? null : rawRt;
         var phase = SessionStateReducer.ComputePhase(new SessionStateReducer.RawInputs(
             isBgiRunning,
             isSwitchingAccount,
@@ -256,7 +270,7 @@ public sealed partial class BgiLogStreamReader
         bool rtActiveForQueue = rt != null && !string.Equals(rt.Mode, "cancelled", StringComparison.OrdinalIgnoreCase) && !string.Equals(rt.Mode, "done", StringComparison.OrdinalIgnoreCase);
         bool showSchedQueue = isSchedPhase || (phase == SessionRunPhase.Paused && _logSaysSchedulerActive && rtActiveForQueue);
         IReadOnlyList<PendingEngineCommand> pendingCmds = showSchedQueue && _bridge != null
-            ? _bridge.ReadPendingCommands(bgiRoot, rt?.LastHandledCmdSeq ?? 0)
+            ? _bridge.ReadPendingCommands(bgiRoot, rt?.LastHandledCmdSeq ?? 0, rt?.QueueGeneration, rt?.RecentCommandAcks)
             : Array.Empty<PendingEngineCommand>();
 
         // 停滞秒数与卡死次数严格受显式状态机约束：非作业态（如 StandbyReady / GateStandby / Paused）一律归零！
@@ -347,6 +361,7 @@ public sealed partial class BgiLogStreamReader
             SuccessCount = _thisRunSuccessCount,
             IncompleteCount = _thisRunIncompleteCount,
             LastRunWasIncomplete = _lastRunWasIncomplete,
+            LastRunWasCancelled = _lastRunWasCancelled,
             LastIncompleteReason = _lastIncompleteReason,
             SchedulerStageIndex = _schedStageIdx,
             SchedulerTotalStages = _schedTotalStages,
@@ -359,7 +374,14 @@ public sealed partial class BgiLogStreamReader
             SchedulerSuspendedSummary = showSchedQueue ? (!string.IsNullOrWhiteSpace(rt?.SuspendedSummary) ? rt!.SuspendedSummary : _schedSuspendedSummary) : string.Empty,
             SchedulerSuspendedStack = showSchedQueue && rt?.SuspendedStack != null ? rt.SuspendedStack : Array.Empty<string>(),
             SchedulerQueuedGroups = showSchedQueue && rt?.QueuedGroups != null ? rt.QueuedGroups : Array.Empty<string>(),
+            SchedulerQueuedStageIds = showSchedQueue && rt?.QueuedStageIds != null ? rt.QueuedStageIds : Array.Empty<string>(),
+            EngineRunId = rt?.EngineRunId ?? string.Empty,
+            QueueGeneration = rt?.QueueGeneration ?? string.Empty,
+            ActiveStageId = rt?.ActiveStageId ?? string.Empty,
+            IsRuntimeMirrorStale = rtIsStale,
             PendingEngineCommands = pendingCmds,
+            RecentCommandAcks = rt?.RecentCommandAcks ?? new List<CommandAckRecord>(),
+            RecentGoalResults = rt?.RecentGoalResults ?? new List<GoalResultRecord>(),
             ActiveTriggers = rt?.ActiveTriggers ?? new List<string>(),
             SessionStartTime = _sessionStartTime,
             LastActivityTime = _lastActivityTime,
@@ -409,13 +431,24 @@ public sealed partial class BgiLogStreamReader
 
     private bool SyncIncrementalLog(string logPath)
     {
-        // Bug-23：跨 0 点当天日志未生成时继续跟读昨日日志，绝不清空缓存！
+        // A08 修复：跨 0 点当天日志未生成时，先继续跟读已缓存昨日日志；若是跨午夜冷启动无缓存，自动回溯查找昨日有效日志！
         if (!File.Exists(logPath))
         {
             if (!string.IsNullOrEmpty(_cachedLogPath) && File.Exists(_cachedLogPath))
+            {
                 logPath = _cachedLogPath;
+            }
             else
-                return false;
+            {
+                string? logDir = Path.GetDirectoryName(logPath);
+                string yestPath = string.IsNullOrWhiteSpace(logDir)
+                    ? string.Empty
+                    : Path.Combine(logDir, $"better-genshin-impact{DateTime.Now.AddDays(-1):yyyyMMdd}.log");
+                if (!string.IsNullOrWhiteSpace(yestPath) && File.Exists(yestPath))
+                    logPath = yestPath;
+                else
+                    return false;
+            }
         }
 
         if (!string.IsNullOrEmpty(_cachedLogPath) &&
@@ -547,7 +580,6 @@ public sealed partial class BgiLogStreamReader
             _groupCancelRequested = false;
             _stageRouteErrorCount = 0;
             _stageLastErrorReason = string.Empty;
-            _stageEndedWithFailure = false;
             _consecutiveFocusMismatch = 0;
             _focusBlocker = string.Empty;
 
@@ -557,6 +589,7 @@ public sealed partial class BgiLogStreamReader
             _thisRunSuccessCount = 0;
             _thisRunIncompleteCount = 0;
             _lastRunWasIncomplete = false;
+            _lastRunWasCancelled = false;
             _lastIncompleteReason = string.Empty;
             _currentTaskName = "--";
             _liveActionBadge = "准备中";
@@ -632,7 +665,10 @@ public sealed partial class BgiLogStreamReader
         }
 
         if (line.Contains("执行地图追踪时候发生错误:", StringComparison.Ordinal) ||
-            line.Contains("此路线出现3次卡死，重试一次路线或放弃此路线", StringComparison.Ordinal))
+            line.Contains("此路线出现3次卡死，重试一次路线或放弃此路线", StringComparison.Ordinal) ||
+            line.Contains("此路径存在纳西妲收集动作", StringComparison.Ordinal) ||
+            line.Contains("队伍中没有纳西妲角色", StringComparison.Ordinal) ||
+            line.Contains("无法执行此路径", StringComparison.Ordinal))
         {
             _curTaskCancelledOrIncomplete = true;
             _consecutiveFocusMismatch = 0;
@@ -646,6 +682,14 @@ public sealed partial class BgiLogStreamReader
             else if (line.Contains("此路线出现3次卡死", StringComparison.Ordinal))
             {
                 detail = "此路线连续3次卡死放弃";
+            }
+            else if (line.Contains("纳西妲", StringComparison.Ordinal))
+            {
+                detail = "路径需要纳西妲收集动作，但当前队伍缺少纳西妲无法执行";
+            }
+            else if (line.Contains("无法执行此路径", StringComparison.Ordinal))
+            {
+                detail = "条件不满足，无法执行此路径";
             }
             if (_logSaysSchedulerActive)
             {
@@ -721,6 +765,7 @@ public sealed partial class BgiLogStreamReader
             _liveActionBadge = string.Empty;
             bool incomplete = cancelled || _thisRunIncompleteCount > 0 || (_loadedTaskCount > 0 && _thisRunSuccessCount < _loadedTaskCount);
             _lastRunWasIncomplete = incomplete;
+            _lastRunWasCancelled = cancelled;
             if (cancelled)
                 _lastIncompleteReason = $"已中止 ({_thisRunSuccessCount}/{Math.Max(1, _loadedTaskCount)})";
             else if (_thisRunIncompleteCount > 0)
@@ -750,6 +795,13 @@ public sealed partial class BgiLogStreamReader
         }
 
         // 6. 战斗方案、队伍、脱战健康、拾取、卡死与阵亡
+        // 实机 Bug #2 修复：一旦 BetterGI 原生打印“切换队伍成功/已切换到”，立即清空旧阵容缓存，防止拿 50 分钟前的旧阵容误报“没有诺艾尔”
+        if (line.Contains("切换队伍成功", StringComparison.Ordinal) ||
+            line.Contains("队伍切换成功", StringComparison.Ordinal))
+        {
+            _detectedPartyMembers = string.Empty;
+            _lastActivityTime = _lastParsedTime;
+        }
         var partyM = PartyMembersRegex().Match(line);
         if (partyM.Success)
         {
@@ -778,6 +830,14 @@ public sealed partial class BgiLogStreamReader
         }
         if (line.Contains("检测到复苏界面", StringComparison.Ordinal))
         {
+            // 实机 Bug #6 修复：BetterGI 在战斗中与传七天神像复苏后常在 15 秒内连续打印 2 次“检测到复苏界面”，做 30 秒防重时间窗去重！
+            DateTime deathTs = _lastParsedTime ?? DateTime.Now;
+            if (_lastDeathAt.HasValue && Math.Abs((deathTs - _lastDeathAt.Value).TotalSeconds) < 30.0)
+            {
+                _lastActivityTime = _lastParsedTime;
+                return;
+            }
+            _lastDeathAt = deathTs;
             _sessionDeathCount++;
             _routeIssues.Add(new RouteIssueEntry(_currentTaskName, _groupName, "角色阵亡", 1));
             _lastActivityTime = _lastParsedTime;
@@ -828,6 +888,7 @@ public sealed partial class BgiLogStreamReader
             _logSaysStandby = false;
             _logSaysGateStandby = false;
             _logSaysPaused = false;
+            _lastRunWasCancelled = false;
             int.TryParse(sm.Groups[1].Value, out _schedStageIdx);
             int.TryParse(sm.Groups[2].Value, out _schedTotalStages);
             _schedGroup = sm.Groups[3].Value;
@@ -839,7 +900,6 @@ public sealed partial class BgiLogStreamReader
             _schedStageStartTime = _lastParsedTime ?? DateTime.Now;
             _stageRouteErrorCount = 0;
             _stageLastErrorReason = string.Empty;
-            _stageEndedWithFailure = false;
             _stageLogPickedCount.Clear();
             _stageBagSupplementedCount.Clear();
             _consecutiveFocusMismatch = 0;
@@ -912,7 +972,6 @@ public sealed partial class BgiLogStreamReader
             // 严苛真假完成铁闸：只要本阶段存在任何 1 条路线报错/未正常走完/超时，一律一票否决“刷完”判定，绝不误报跑完且绝不锁冷却！
             if (_stageRouteErrorCount > 0)
             {
-                _stageEndedWithFailure = true;
                 _lastRunWasIncomplete = true;
                 string r = string.IsNullOrWhiteSpace(_stageLastErrorReason) ? "存在失败/未走完路线" : _stageLastErrorReason;
                 _lastIncompleteReason = $"{_stageRouteErrorCount}/{Math.Max(1, _schedTotal)} 条异常({r})";
@@ -939,6 +998,11 @@ public sealed partial class BgiLogStreamReader
         {
             string pName = partySwM.Groups[1].Value;
             bool ok = partySwM.Groups[2].Value == "1";
+            if (ok)
+            {
+                // 实机 Bug #2 修复：热换队成功后清空旧队伍成员缓存，等待新队进战后自动刷新
+                _detectedPartyMembers = string.Empty;
+            }
             if (!_isHistoricalLoad)
             {
                 _pendingAlerts.Add(ok
@@ -952,7 +1016,6 @@ public sealed partial class BgiLogStreamReader
         var incompM = SchedulerGroupIncompleteRegex().Match(line);
         if (incompM.Success)
         {
-            _stageEndedWithFailure = true;
             _lastRunWasIncomplete = true;
             _lastIncompleteReason = "存在失败路线，断点已保留";
             if (!_isHistoricalLoad)
@@ -1001,10 +1064,18 @@ public sealed partial class BgiLogStreamReader
             return;
         }
 
-        // 先精确判定 ALL_DONE / CANCELLED（Bug-04）
+        // 先精确判定 ALL_DONE / CANCELLED（Bug-04 + 实机 Bug #4）
         if (line.Contains("[HUD_SCHEDULER] ALL_DONE", StringComparison.Ordinal) ||
             line.Contains("[HUD_SCHEDULER] CANCELLED", StringComparison.Ordinal))
         {
+            bool isCancel = line.Contains("[HUD_SCHEDULER] CANCELLED", StringComparison.Ordinal);
+            _lastRunWasCancelled = isCancel;
+            if (isCancel)
+            {
+                _logSaysStoppedByCancel = true;
+                _lastRunWasIncomplete = true;
+                _lastIncompleteReason = "已按指令停止";
+            }
             _logSaysSchedulerActive = false;
             _logSaysStandby = false;
             _logSaysGateStandby = false;
@@ -1074,9 +1145,19 @@ public sealed partial class BgiLogStreamReader
             {
                 if (reason == "ACCOUNT_READY") { }
                 else if (reason == "PARTY_SWITCHED") _pendingAlerts.Add("🛡 队伍切换已完成，当前处于原地待命（随时发指令开刷）。");
-                else if (reason == "FAILED" || _stageEndedWithFailure) { _stageEndedWithFailure = false; }
-                else if (reason == "IDLE") _pendingAlerts.Add("💤 已进入原地待命，随时发「刷 xxx」即可热唤醒。");
-                else _pendingAlerts.Add("💤 全部排班任务已刷完，已进入原地待命！随时发「刷 xxx」即可免重启接着刷。");
+                else if (reason == "PARTY_SWITCH_FAILED")
+                {
+                    // 实机 Bug #5 修复：切队失败时前面已有 PARTY_SWITCHED OK=0 失败告警，绝不再误发“队伍切换已完成”
+                }
+                else if (reason == "IDLE")
+                {
+                    _pendingAlerts.Add("💤 已进入原地待命，随时发「刷 xxx」即可热唤醒。");
+                }
+                else
+                {
+                    // P0-2 单一裁判收口：COMPLETED / PARTIAL / UNVERIFIED / FAILED 等任务收尾由 SessionMonitorService
+                    // 基于整单多阶段木桶聚合结果统一且仅发出 1 条带精确 OperationId 的结论报告，彻底消除日志层盲报“全部排班任务已刷完”导致双发冲突！
+                }
             }
         }
     }
@@ -1151,7 +1232,6 @@ public sealed partial class BgiLogStreamReader
         _logSaysGateStandby = false;
         _stageRouteErrorCount = 0;
         _stageLastErrorReason = string.Empty;
-        _stageEndedWithFailure = false;
         _consecutiveFocusMismatch = 0;
         _focusBlocker = string.Empty;
         _curTaskCancelledOrIncomplete = false;
@@ -1160,12 +1240,14 @@ public sealed partial class BgiLogStreamReader
         _thisRunSuccessCount = 0;
         _thisRunIncompleteCount = 0;
         _lastRunWasIncomplete = false;
+        _lastRunWasCancelled = false;
         _lastIncompleteReason = string.Empty;
         _loadedTaskCount = 0;
         _sessionStartTime = null;
         _sessionEndTime = null;
         _sessionFightCount = 0;
         _sessionDeathCount = 0;
+        _lastDeathAt = null;
         _fightDetectOk = 0;
         _fightDetectFail = 0;
         _fightTimeout = 0;

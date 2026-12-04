@@ -17,36 +17,87 @@
                 <TextBlock Text="{Binding FeedbackMessage}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
 
-            <!-- 1. 网关连接状态 -->
+            <!-- 1. 网关连接状态 + 分步绑定诊断 + 手机三步实测（证据 3） -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
-                <DockPanel>
-                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                        <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="13,6" Command="{Binding ToggleBotConnectionCommand}">
-                            <TextBlock Text="{Binding BotToggleButtonText}" FontSize="12" FontWeight="SemiBold" />
-                        </ui:Button>
-                        <ui:Button Appearance="Secondary" Padding="11,6" Command="{Binding SyncMenusCommand}">
-                            <TextBlock Text="同步快捷菜单" FontSize="12" />
-                        </ui:Button>
-                    </StackPanel>
-                    <StackPanel>
-                        <TextBlock Text="QQ 机器人网关（自动复用 BetterGI 通知配置中的凭据）" Style="{StaticResource StudioSectionTitleText}" Margin="0,0,0,4" />
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="{Binding BotStatusSummary}" Foreground="#22C55E" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,14,0" />
-                            <TextBlock Text="{Binding HandledCommandCount, StringFormat=累计处理 {0} 条指令}" Foreground="#9AA3B2" FontSize="11.5" VerticalAlignment="Center" />
+                <StackPanel>
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <ui:Button Appearance="Primary" Margin="0,0,8,0" Padding="13,6" Command="{Binding ToggleBotConnectionCommand}">
+                                <TextBlock Text="{Binding BotToggleButtonText}" FontSize="12" FontWeight="SemiBold" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="10,6" Command="{Binding RedetectQqBindingCommand}">
+                                <TextBlock Text="重新检测绑定" FontSize="12" />
+                            </ui:Button>
+                            <ui:Button Appearance="Secondary" Padding="11,6" Command="{Binding SyncMenusCommand}">
+                                <TextBlock Text="同步快捷菜单" FontSize="12" />
+                            </ui:Button>
                         </StackPanel>
-                    </StackPanel>
-                </DockPanel>
+                        <StackPanel>
+                            <TextBlock Text="QQ 机器人网关（自动复用 BetterGI 通知配置中的凭据）" Style="{StaticResource StudioSectionTitleText}" Margin="0,0,0,4" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="{Binding BotStatusSummary}" Foreground="#22C55E" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,14,0" />
+                                <TextBlock Text="{Binding HandledCommandCount, StringFormat=累计处理 {0} 条指令}" Foreground="#9AA3B2" FontSize="11.5" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </StackPanel>
+                    </DockPanel>
+
+                    <!-- 分步卡点诊断引导（缺宿主 / 缺 AppID+Secret / 缺主人 OpenID 时清晰分步指引） -->
+                    <Border Visibility="{Binding NeedsBindingSetup, Converter={StaticResource BoolToVis}}"
+                            Background="#23201A" BorderBrush="#5C4A22" BorderThickness="1"
+                            CornerRadius="6" Padding="11,8" Margin="0,10,0,0">
+                        <DockPanel>
+                            <ui:Button DockPanel.Dock="Right"
+                                       Visibility="{Binding ShowQqBotDocsButton, Converter={StaticResource BoolToVis}}"
+                                       Appearance="Secondary" Padding="10,4" Margin="10,0,0,0" VerticalAlignment="Center"
+                                       Command="{Binding OpenQqBotCreateDocsCommand}">
+                                <TextBlock Text="查看 QQ 机器人创建文档" FontSize="11" />
+                            </ui:Button>
+                            <StackPanel>
+                                <TextBlock Text="{Binding BindingHeadline}" Foreground="#FBBF24" FontSize="12" FontWeight="SemiBold" />
+                                <TextBlock Text="{Binding BindingGuidanceText}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 三步手机往返流水线 -->
+                    <Border Background="#141923" BorderBrush="#263144" BorderThickness="1"
+                            CornerRadius="6" Padding="10,7" Margin="0,10,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{Binding PhoneVerifyPipelineText}" Foreground="#93C5FD" FontSize="11.5" TextWrapping="Wrap" />
+                            <Border Visibility="{Binding IsWaitingPhoneTestMessage, Converter={StaticResource BoolToVis}}"
+                                    Background="#14261E" BorderBrush="#22543D" BorderThickness="1"
+                                    CornerRadius="5" Padding="9,6" Margin="0,7,0,0">
+                                <TextBlock Text="{Binding PhoneTestPromptText}" Foreground="#A7F3D0" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </Border>
 
-            <!-- 2. 常用指令速查 -->
+            <!-- 2. 常用指令速查（证据 4：查看完整指令手册直接展示可读玩家手册，绝不再调用离线解析器！） -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
                     <DockPanel Margin="0,0,0,8">
-                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="10,4" Margin="10,0,0,0" Command="{Binding TryQuickExampleCommand}" CommandParameter="菜单">
-                            <TextBlock Text="查看完整指令手册" FontSize="11" />
+                        <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="10,4" Margin="10,0,0,0" Command="{Binding ShowCommandManualCommand}">
+                            <TextBlock Text="{Binding ManualToggleButtonText}" FontSize="11" />
                         </ui:Button>
-                        <TextBlock Text="常用远程指令（点击可模拟测试效果）" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
+                        <TextBlock Text="常用远程指令（点击示例可无副作用模拟电脑如何理解）" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
                     </DockPanel>
+
+                    <!-- 玩家版完整指令手册就地展开框 -->
+                    <Border Visibility="{Binding IsCommandManualVisible, Converter={StaticResource BoolToVis}}"
+                            Background="#141923" BorderBrush="#2E4266" BorderThickness="1"
+                            CornerRadius="6" Padding="12,10" Margin="0,0,0,10">
+                        <TextBox Text="{Binding CommandManualText, Mode=OneWay}"
+                                 IsReadOnly="True"
+                                 TextWrapping="Wrap"
+                                 MaxHeight="280"
+                                 VerticalScrollBarVisibility="Auto"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 Foreground="#E2E8F0"
+                                 FontSize="11.5" />
+                    </Border>
 
                     <TextBlock Text="状态查询、秘境地脉与多目标连刷" Foreground="#9AA3B2" FontSize="11" FontWeight="SemiBold" Margin="0,2,0,5" />
                     <WrapPanel Margin="0,0,0,6">
@@ -115,8 +166,15 @@
 
                     <Border Background="#15181E" BorderBrush="#282D37" BorderThickness="1" CornerRadius="6" Padding="10,7">
                         <TextBlock Foreground="#9AA3B2" FontSize="11" TextWrapping="Wrap">
-                            支持自然语言组合（如「先刷水晶块30分钟，再刷植绒草」「排队 养 仆人专武」）、直接发送材料/角色/武器名触发推荐、运行中自动防冲撞保护，以及「每30分钟汇报 / 关闭定时汇报 / 检查更新」。
+                            支持自然语言组合（如「先刷慕风蘑菇5个，再刷风车菊5个，单子跑着的时候每5分钟汇报一次」「现在到哪一步了？」「第二项只采2个，其他都按原来的」「做完把结果发给我」），所有示例点一下仅在下方模拟解释、绝不控制游戏。
                         </TextBlock>
+                    </Border>
+
+                    <!-- 点击示例按钮后就地显示玩家可读解释（无需去底部的折叠区翻找） -->
+                    <Border Visibility="{Binding HasQuickPreview, Converter={StaticResource BoolToVis}}"
+                            Background="#141923" BorderBrush="#263144" BorderThickness="1"
+                            CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
+                        <TextBlock Text="{Binding QuickPreviewText}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" />
                     </Border>
                 </StackPanel>
             </Border>
@@ -132,31 +190,55 @@
                 </StackPanel>
             </Border>
 
-            <!-- 4. 主动通知推送 -->
+            <!-- 4. 主动通知推送与隐私护栏 -->
             <Border Style="{StaticResource StudioCardBorder}" Margin="0,0,0,14">
                 <StackPanel>
-                    <TextBlock Text="主动消息推送" Style="{StaticResource StudioSectionTitleText}" />
-                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="任务完成、换队结果或运行异常时主动推送 QQ 战报"
+                    <TextBlock Text="主动消息推送与外发隐私保护" Style="{StaticResource StudioSectionTitleText}" />
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="任务完成、换队结果或运行异常时主动推送 QQ 私聊战报（异常可附截图）"
                                       IsChecked="{Binding ProactiveAlertEnabled}" Margin="0,0,18,0" />
                         <TextBlock Text="定时进度播报间隔（分钟，0=关闭）：" VerticalAlignment="Center" Foreground="#CBD5E1" FontSize="11.5" />
                         <ui:TextBox Width="68" Text="{Binding AutoReportIntervalMinutes, UpdateSourceTrigger=PropertyChanged}" Margin="8,0,0,0" />
                     </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="外发截图自动遮挡右下角 UID 水印（推荐）"
+                                      IsChecked="{Binding QqMaskScreenshotUid}" Margin="0,0,12,0" />
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="允许在群内直接回复截图（关闭时群内截屏仅私聊发给主人）"
+                                      IsChecked="{Binding QqAllowGroupScreenshots}" />
+                    </StackPanel>
                     <ui:Button Appearance="Primary" Padding="14,6" HorizontalAlignment="Left" Command="{Binding SaveRemoteAndAiSettingsCommand}">
-                        <TextBlock Text="保存推送设置" FontSize="12" FontWeight="SemiBold" />
+                        <TextBlock Text="保存推送与隐私设置" FontSize="12" FontWeight="SemiBold" />
                     </ui:Button>
                 </StackPanel>
             </Border>
 
-            <!-- 4. 高级配置：指令测试器、AI 意图兜底与历史日志 -->
+            <!-- 5. 高级配置：零副作用离线模拟器、独立真实指令控制台、AI 意图兜底 -->
             <Border Style="{StaticResource StudioCardBorder}" Padding="12,10">
                 <Expander IsExpanded="False" Background="Transparent" BorderThickness="0">
                     <Expander.Header>
-                        <TextBlock Text="高级设置：指令模拟器与外部 AI 意图兜底" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock Text="高级设置：离线指令模拟器、本机真实下发与外部 AI 兜底" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </Expander.Header>
 
                     <StackPanel Margin="4,10,4,4">
-                        <TextBlock Text="本地指令测试器" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
+                        <TextBlock Text="① 离线指令解析模拟器（严格零副作用：绝不控制电脑、不换号、不改队列）" Foreground="#22C55E" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="8" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ui:TextBox Grid.Column="0" Text="{Binding SandboxInput, UpdateSourceTrigger=PropertyChanged}"
+                                        PlaceholderText="安全试测任意口令，例如：先刷水晶块30分钟再刷慕风蘑菇" />
+                            <ui:Button Grid.Column="2" Appearance="Secondary" Padding="12,6" Command="{Binding SimulateSandboxParseCommand}">
+                                <TextBlock Text="纯模拟预览（无副作用）" FontSize="11.5" FontWeight="SemiBold" />
+                            </ui:Button>
+                        </Grid>
+
+                        <Border Background="#15181E" BorderBrush="#282D37" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,14">
+                            <TextBlock Text="{Binding SandboxParseResult}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" />
+                        </Border>
+
+                        <TextBlock Text="② 真实指令下发入口（直接控制本机：需先生成影响预览再二次确认）" Foreground="#F59E0B" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,6" />
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -165,22 +247,24 @@
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ui:TextBox Grid.Column="0" Text="{Binding SandboxInput, UpdateSourceTrigger=PropertyChanged}"
-                                        PlaceholderText="输入指令测试解析效果，例如：先刷水晶块30分钟再刷慕风蘑菇" />
-                            <ui:Button Grid.Column="2" Appearance="Secondary" Padding="11,6" Command="{Binding SimulateSandboxParseCommand}">
-                                <TextBlock Text="测试解析" FontSize="11.5" />
+                            <ui:TextBox Grid.Column="0" Text="{Binding LiveCommandInput, UpdateSourceTrigger=PropertyChanged}"
+                                        PlaceholderText="输入要真实执行的正式指令（将直接作用于当前游戏与任务队列）" />
+                            <ui:Button Grid.Column="2" Appearance="Secondary" Padding="11,6" Command="{Binding PreviewLiveCommandCommand}">
+                                <TextBlock Text="生成执行确认" FontSize="11.5" />
                             </ui:Button>
-                            <ui:Button Grid.Column="4" Appearance="Primary" Padding="11,6" Command="{Binding ExecuteSandboxCommandCommand}">
-                                <TextBlock Text="模拟执行" FontSize="11.5" FontWeight="SemiBold" />
+                            <ui:Button Grid.Column="4" Appearance="Danger" Padding="11,6"
+                                       IsEnabled="{Binding CanConfirmLiveExecute}"
+                                       Command="{Binding ConfirmExecuteLiveCommandCommand}">
+                                <TextBlock Text="确认真实控制本机" FontSize="11.5" FontWeight="SemiBold" />
                             </ui:Button>
                         </Grid>
 
-                        <Border Background="#15181E" BorderBrush="#282D37" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,12">
-                            <TextBlock Text="{Binding SandboxParseResult}" Foreground="#CBD5E1" FontSize="11.5" TextWrapping="Wrap" />
+                        <Border Background="#1D1714" BorderBrush="#5C3B1E" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,14">
+                            <TextBlock Text="{Binding LivePreviewSummary}" Foreground="#FDE68A" FontSize="11.5" TextWrapping="Wrap" />
                         </Border>
 
-                        <TextBlock Text="L3 多轮上下文感知大模型兜底（可选，未配置也可完整使用本地图谱与模糊纠错算法）" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8" />
-                        <Grid Margin="0,0,0,10">
+                        <TextBlock Text="③ L3 大模型兜底（可选；开启后仅发送脱敏后的状态摘要、本轮消息与可选历史，高危操作需主人二次确认）" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,8" />
+                        <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="10" />
@@ -195,6 +279,8 @@
                             <ui:TextBox Grid.Column="4" PlaceholderText="API Base URL" Text="{Binding AiApiBaseUrl, UpdateSourceTrigger=PropertyChanged}" />
                             <ui:TextBox Grid.Column="6" PlaceholderText="模型名称" Text="{Binding AiModelName, UpdateSourceTrigger=PropertyChanged}" />
                         </Grid>
+                        <ToggleButton Style="{StaticResource CompactToggleChip}" Content="向云端模型附带近期脱敏对话历史（最多 6 条，关闭后仅发送本轮消息与状态摘要）"
+                                      IsChecked="{Binding AiSendHistoryEnabled}" HorizontalAlignment="Left" Margin="0,0,0,8" />
                         <Grid Margin="0,0,0,12">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -203,7 +289,7 @@
                                 <ColumnDefinition Width="8" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <ui:TextBox Grid.Column="0" PlaceholderText="API Key（仅保存在本地配置文件，Ollama 本地模型可留空）" Text="{Binding AiApiKey, UpdateSourceTrigger=PropertyChanged}" />
+                            <ui:TextBox Grid.Column="0" PlaceholderText="API Key（落盘自动使用 Windows 当前用户 DPAPI 加密，Ollama 本地模型可留空）" Text="{Binding AiApiKey, UpdateSourceTrigger=PropertyChanged}" />
                             <ui:Button Grid.Column="2" Appearance="Secondary" Padding="12,6" Command="{Binding TestAiConnectionCommand}">
                                 <TextBlock Text="测试连通" FontSize="11.5" />
                             </ui:Button>

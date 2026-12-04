@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Companion.Application.Conversation;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
+using Companion.Core.Operations;
 
 namespace Companion.Bot.QQ;
 
@@ -27,13 +28,17 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
     private const string C2cPanelRemark = "BgiHudPlugin QQ 控制面板";
     private const string GroupPanelRemark = "BgiHudPlugin QQ 群控制面板";
 
-    private sealed record QqCredentials(string AppId, string ClientSecret, string OpenId, string GroupOpenId);
+    public sealed record QqCredentials(string AppId, string ClientSecret, string OpenId, string GroupOpenId);
 
     private readonly NaturalLanguageCommander _commander;
     private readonly ITargetCatalogProvider _catalog;
     private readonly Func<string> _bgiRootResolver;
     private readonly IAuditLogger _logger;
+    private readonly ISettingsStore? _settingsStore;
+    private readonly IOperationLedgerStore? _ledgerStore;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(25) };
+    private string _lastSyncedMenuGroupsSig = string.Empty;
+    private int _menuRefreshScheduled;
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private readonly SemaphoreSlim _wsSendLock = new(1, 1);
     private readonly SemaphoreSlim _menuSyncLock = new(1, 1);
@@ -72,6 +77,50 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
     public string MenuSyncStatus { get; private set; } = "未同步";
     public int HandledCommandCount { get; private set; }
     public string LastCommandLog { get; private set; } = string.Empty;
+    public DateTime? LastOwnerRoundTripUtc { get; private set; }
+    public string LastOwnerRoundTripSummary { get; private set; } = string.Empty;
+    public DateTime? LastOwnerMessageReceivedUtc { get; private set; }
+    public DateTime? LastOwnerReplySubmittedUtc { get; private set; }
+    public string LastOwnerReplyError { get; private set; } = string.Empty;
+
+    public QqBindingDiagnostic InspectBindingReadiness()
+    {
+        string bgiRoot = _bgiRootResolver();
+        if (string.IsNullOrWhiteSpace(bgiRoot) || !File.Exists(Path.Combine(bgiRoot, "BetterGI.exe")))
+        {
+            return new QqBindingDiagnostic(false, false, false, "missing_host", "尚未选择有效的 BetterGI 安装目录");
+        }
+        string cfgPath = Path.Combine(bgiRoot, "User", "config.json");
+        if (!File.Exists(cfgPath))
+        {
+            return new QqBindingDiagnostic(false, false, false, "missing_config", "未找到 BetterGI 配置文件（请先启动一次 BetterGI 生成配置）");
+        }
+        try
+        {
+            using var fs = new FileStream(cfgPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = JsonDocument.Parse(fs);
+            if (!doc.RootElement.TryGetProperty("notificationConfig", out var nc))
+            {
+                return new QqBindingDiagnostic(true, false, false, "missing_app", "BetterGI 中尚未填写 QQ 机器人 AppID 与 AppSecret");
+            }
+            string appId = nc.TryGetProperty("qqAppId", out var a) ? (a.GetString() ?? "").Trim() : "";
+            string secret = nc.TryGetProperty("qqClientSecret", out var s) ? (s.GetString() ?? "").Trim() : "";
+            string openId = nc.TryGetProperty("qqOpenId", out var o) ? (o.GetString() ?? "").Trim() : "";
+            if (string.IsNullOrEmpty(appId) || string.IsNullOrEmpty(secret))
+            {
+                return new QqBindingDiagnostic(true, false, false, "missing_app", "尚未填写 QQ 机器人 AppID / AppSecret（请先在 BetterGI「通知设置 → 启用 QQ 通知」填入机器人凭据）");
+            }
+            if (string.IsNullOrEmpty(openId))
+            {
+                return new QqBindingDiagnostic(true, true, false, "missing_owner", "已填写机器人应用资料，但尚未绑定你的 QQ 主人 OpenID（请在 BetterGI 通知页用要遥控的 QQ 私聊机器人发送验证码完成绑定）");
+            }
+            return new QqBindingDiagnostic(true, true, true, "ready", "BetterGI QQ 机器人应用资料与主人 OpenID 均已绑定就绪");
+        }
+        catch (Exception ex)
+        {
+            return new QqBindingDiagnostic(true, false, false, "read_error", $"读取 BetterGI 通知配置失败：{ex.Message}");
+        }
+    }
 
     public event Action? StatusChanged;
     public event Action<string>? RemoteCommandHandled;
@@ -80,12 +129,92 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
         NaturalLanguageCommander commander,
         ITargetCatalogProvider catalog,
         Func<string> bgiRootResolver,
-        IAuditLogger logger)
+        IAuditLogger logger,
+        ISettingsStore? settingsStore = null,
+        IOperationLedgerStore? ledgerStore = null)
     {
         _commander = commander;
         _catalog = catalog;
         _bgiRootResolver = bgiRootResolver;
         _logger = logger;
+        _settingsStore = settingsStore;
+        _ledgerStore = ledgerStore;
+        _catalog.CatalogRefreshed += OnCatalogRefreshed;
+    }
+
+    /// <summary>
+    /// 跨端 10：监听目录刷新，仅当可进入底部菜单的用户配置组清单真正发生变化时合并触发远程菜单同步！
+    /// </summary>
+    private void OnCatalogRefreshed(string reason)
+    {
+        if (_disposed || !IsConnected) return;
+        if (Interlocked.CompareExchange(ref _menuRefreshScheduled, 1, 0) != 0) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1500).ConfigureAwait(false);
+                if (_disposed || !IsConnected) return;
+                string newSig = BuildMenuGroupsSignature();
+                if (!string.Equals(newSig, _lastSyncedMenuGroupsSig, StringComparison.Ordinal))
+                {
+                    await SyncRemoteMenusAsync(force: true).ConfigureAwait(false);
+                }
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref _menuRefreshScheduled, 0); }
+        });
+    }
+
+    private string BuildMenuGroupsSignature()
+    {
+        try
+        {
+            string[] names = _catalog.GetUnifiedTargets(_bgiRootResolver())
+                .Where(t => t.IsUserScriptGroup)
+                .Select(t => t.GroupName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return string.Join("|", names);
+        }
+        catch { return string.Empty; }
+    }
+
+    private void ClearAuthCache()
+    {
+        _creds = null;
+        _accessToken = string.Empty;
+        _tokenExpireUtc = DateTime.MinValue;
+        _sessionId = string.Empty;
+        _lastSeq = null;
+        lock (_replyCtxLock)
+        {
+            _lastOwnerC2cMsgId = string.Empty;
+            _lastOwnerC2cEventId = null;
+            _lastOwnerC2cUtc = DateTime.MinValue;
+        }
+    }
+
+    private QqCredentials? RefreshActiveCredentials()
+    {
+        var fresh = LoadCredentialsFromBgiConfig(_bgiRootResolver());
+        if (fresh == null)
+        {
+            ClearAuthCache();
+            return null;
+        }
+
+        if (_creds != null &&
+            (!string.Equals(_creds.AppId, fresh.AppId, StringComparison.Ordinal) ||
+             !string.Equals(_creds.OpenId, fresh.OpenId, StringComparison.OrdinalIgnoreCase) ||
+             !string.Equals(_creds.ClientSecret, fresh.ClientSecret, StringComparison.Ordinal)))
+        {
+            // 凭据发生变化时清空旧 Token 与会话缓存，确保新旧授权绝不混用
+            ClearAuthCache();
+        }
+
+        _creds = fresh;
+        return fresh;
     }
 
     public static bool HasValidQqBotConfig(string bgiRoot) => LoadCredentialsFromBgiConfig(bgiRoot) != null;
@@ -145,8 +274,7 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
         {
             _logger.Warn("QqBot", "停止网关时旧循环在 3.5 秒内未完全退出，已按世代号隔离防污染新连接");
         }
-        _sessionId = string.Empty;
-        _lastSeq = null;
+        ClearAuthCache();
         UpdateStatus(false, "已关闭");
         _logger.Info("QqBot", "已停止 QQ 机器人网关");
     }
@@ -154,7 +282,7 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
     public async Task<bool> SendProactiveMessageAsync(string content)
     {
         if (_disposed || string.IsNullOrWhiteSpace(content)) return false;
-        var creds = _creds ?? LoadCredentialsFromBgiConfig(_bgiRootResolver());
+        var creds = RefreshActiveCredentials();
         if (creds == null) return false;
         try
         {
@@ -200,17 +328,30 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
 
     public async Task<bool> SendProactiveImageAlertAsync(string content, byte[]? jpegBytes)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(content)) return false;
-        if (jpegBytes == null || jpegBytes.Length == 0)
-            return await SendProactiveMessageAsync(content).ConfigureAwait(false);
+        var (textOk, imgOk, _) = await SendProactiveImageAlertDetailedAsync(content, jpegBytes).ConfigureAwait(false);
+        return jpegBytes is { Length: > 0 } ? (textOk && imgOk) : textOk;
+    }
 
-        var creds = _creds ?? LoadCredentialsFromBgiConfig(_bgiRootResolver());
-        if (creds == null) return false;
+    /// <summary>
+    /// 跨端 09 修复：完整保留文字与图片（含重试后）的各自平台受理结果，绝不丢弃第二次发图返回值或用文字成功冒充图片送达！
+    /// </summary>
+    public async Task<(bool TextSubmitted, bool ImageSubmitted, string Detail)> SendProactiveImageAlertDetailedAsync(string content, byte[]? jpegBytes)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(content))
+            return (false, false, "网关已释放或内容为空");
+        if (jpegBytes == null || jpegBytes.Length == 0)
+        {
+            bool okOnly = await SendProactiveMessageAsync(content).ConfigureAwait(false);
+            return (okOnly, false, okOnly ? "纯文字已提交" : "纯文字提交失败");
+        }
+
+        var creds = RefreshActiveCredentials();
+        if (creds == null) return (false, false, "未检测到 QQ 机器人凭据");
 
         try
         {
             string? token = await GetAccessTokenAsync(creds, CancellationToken.None).ConfigureAwait(false);
-            if (string.IsNullOrEmpty(token)) return false;
+            if (string.IsNullOrEmpty(token)) return (false, false, "AccessToken 获取失败");
 
             string? reuseMsgId = null;
             string? reuseEventId = null;
@@ -232,31 +373,57 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
                 }
             }
 
-            // 先发诊断文字，再随附当前现场游戏截图（单步失败绝不影响另一半送达）
             bool textOk = await PostTextMessageAsync(true, creds.OpenId, token, content, reuseMsgId, reuseEventId, txtSeq, null, CancellationToken.None).ConfigureAwait(false);
             if (!textOk && !string.IsNullOrEmpty(reuseMsgId))
             {
                 int fbSeq = Interlocked.Increment(ref _proactiveSeq);
                 textOk = await PostTextMessageAsync(true, creds.OpenId, token, content, null, null, fbSeq, null, CancellationToken.None).ConfigureAwait(false);
             }
-            var (imgOk, _) = await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, reuseMsgId, reuseEventId, imgSeq, CancellationToken.None).ConfigureAwait(false);
+
+            var (imgOk, imgErr) = await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, reuseMsgId, reuseEventId, imgSeq, CancellationToken.None).ConfigureAwait(false);
             if (!imgOk && !string.IsNullOrEmpty(reuseMsgId))
             {
                 int fbImgSeq = Interlocked.Increment(ref _proactiveSeq);
-                await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, null, null, fbImgSeq, CancellationToken.None).ConfigureAwait(false);
+                (imgOk, imgErr) = await PostImageMessageAsync(true, creds.OpenId, token, jpegBytes, null, null, fbImgSeq, CancellationToken.None).ConfigureAwait(false);
             }
-            return textOk;
+
+            string detail = (textOk, imgOk) switch
+            {
+                (true, true) => "文字与图片均已提交至 QQ 平台",
+                (true, false) => $"文字已提交，但图片提交失败：{imgErr}",
+                (false, true) => "图片已提交，但文字说明提交失败",
+                _ => $"图文均提交失败：{imgErr}"
+            };
+            if (!textOk || !imgOk)
+            {
+                LastCommandLog = $"{DateTime.Now:HH:mm:ss} ⚠ {detail}";
+                StatusChanged?.Invoke();
+            }
+            return (textOk, imgOk, detail);
         }
-        catch
+        catch (Exception ex)
         {
-            return await SendProactiveMessageAsync(content).ConfigureAwait(false);
+            bool textFb = await SendProactiveMessageAsync(content).ConfigureAwait(false);
+            return (textFb, false, textFb ? $"文字已提交，图片异常：{ex.Message}" : $"图文提交异常：{ex.Message}");
         }
     }
+
+    /// <summary>
+    /// 跨端 09 群内截屏重定向私聊的精确四格回执（绝不将图片失败误报成已发送，且绝不回落群内发原图）。
+    /// </summary>
+    public static string BuildGroupScreenshotRedirectAck(bool textSubmitted, bool imageSubmitted, string? detail = null) =>
+        (textSubmitted, imageSubmitted) switch
+        {
+            (true, true) => "🔒 实时截图与说明已提交至主人私聊（为保护画面与 UID 隐私，默认不在群内直接发图）。",
+            (false, true) => "🔒 实时截图已提交至主人私聊（文字说明受限未送达；为保护隐私默认不在群内发图）。",
+            (true, false) => "🔒 仅文字回执已提交至主人私聊，截图本身提交失败（未在群内发图）。请直接私聊机器人发送「截屏」查看。",
+            _ => "🔒 为保护隐私，默认不在群内直接发图；当前私聊主动推送受限未能送达，请直接私聊机器人发送「截屏」查看。"
+        };
 
     public async Task<(bool Ok, string Message)> SyncRemoteMenusAsync(int? groupMenuPage = null, bool force = false, CancellationToken ct = default)
     {
         if (_disposed) return (false, "QQ 服务已释放。");
-        var creds = _creds ?? LoadCredentialsFromBgiConfig(_bgiRootResolver());
+        var creds = RefreshActiveCredentials();
         if (creds == null) return (false, "未在 BetterGI 配置中检测到 QQ 机器人凭据。");
         if (!force && groupMenuPage == null && (DateTime.UtcNow - _lastMenuSyncUtc) < TimeSpan.FromMinutes(10))
             return (true, "QQ 快捷菜单与指令面板近期已同步。");
@@ -297,8 +464,12 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
             }
             catch { }
 
-            // Bug-29：仅至少一项成功才记冷却
-            if (menuOk || panelOk) _lastMenuSyncUtc = DateTime.UtcNow;
+            // Bug-29：仅至少一项成功才记冷却，同时缓存已同步配置组签名供跨端 10 增量对比
+            if (menuOk || panelOk)
+            {
+                _lastMenuSyncUtc = DateTime.UtcNow;
+                _lastSyncedMenuGroupsSig = string.Join("|", groupNames);
+            }
 
             MenuSyncStatus = (menuOk, panelOk) switch
             {
@@ -323,15 +494,16 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
             Task? heartbeatTask = null;
             try
             {
-                _creds = LoadCredentialsFromBgiConfig(_bgiRootResolver()) ?? _creds;
-                if (_creds == null)
+                // E08 修复：重连前严格重读配置，若配置已删除/解绑则立即清除旧凭据缓存并保持断开，绝不沿用历史授权！
+                var freshCreds = RefreshActiveCredentials();
+                if (freshCreds == null)
                 {
-                    UpdateStatus(false, "未绑定 QQ 机器人");
+                    UpdateStatus(false, "未绑定 QQ 机器人（旧授权已清空）");
                     await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
                     continue;
                 }
 
-                string? accessToken = await GetAccessTokenAsync(_creds, ct).ConfigureAwait(false);
+                string? accessToken = await GetAccessTokenAsync(freshCreds, ct).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(accessToken))
                 {
                     UpdateStatus(false, "Token 获取失败，稍后重试");
@@ -458,28 +630,65 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
         if (generation == Interlocked.Read(ref _runGeneration)) UpdateStatus(false, "已关闭");
     }
 
-    private void HandleIncomingMessage(bool isC2c, JsonElement dEl, string? eventId, QqCredentials creds, CancellationToken ct)
+    /// <summary>
+    /// 入口身份与来源鉴权（供网关与自动化安全测试共用）：
+    /// 私聊必须精确匹配主人 OpenId；群聊必须同时匹配已配置 GroupOpenId 与主人 OpenId。
+    /// </summary>
+    public static bool TryAuthorizeIncomingEvent(bool isC2c, JsonElement dEl, QqCredentials? creds, out string targetOpenId)
     {
-        string msgId = dEl.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? string.Empty) : string.Empty;
-        string content = dEl.TryGetProperty("content", out var cEl) ? (cEl.GetString() ?? string.Empty) : string.Empty;
+        targetOpenId = string.Empty;
+        if (creds == null || string.IsNullOrWhiteSpace(creds.OpenId)) return false;
 
-        string targetOpenId;
         if (isC2c)
         {
             string sender = ExtractAuthorOpenId(dEl, isGroup: false);
-            if (!string.Equals(sender, creds.OpenId, StringComparison.OrdinalIgnoreCase)) return;
+            if (!string.Equals(sender, creds.OpenId, StringComparison.OrdinalIgnoreCase)) return false;
             targetOpenId = creds.OpenId;
-        }
-        else
-        {
-            string groupId = dEl.TryGetProperty("group_openid", out var goEl) ? (goEl.GetString() ?? string.Empty) : string.Empty;
-            if (string.IsNullOrWhiteSpace(creds.GroupOpenId) || !string.Equals(groupId, creds.GroupOpenId, StringComparison.OrdinalIgnoreCase)) return;
-            string sender = ExtractAuthorOpenId(dEl, isGroup: true);
-            if (!string.Equals(sender, creds.OpenId, StringComparison.OrdinalIgnoreCase)) return;
-            targetOpenId = groupId;
+            return true;
         }
 
+        string groupId = dEl.TryGetProperty("group_openid", out var goEl) ? (goEl.GetString() ?? string.Empty) : string.Empty;
+        if (string.IsNullOrWhiteSpace(creds.GroupOpenId) || !string.Equals(groupId, creds.GroupOpenId, StringComparison.OrdinalIgnoreCase)) return false;
+        string groupSender = ExtractAuthorOpenId(dEl, isGroup: true);
+        if (!string.Equals(groupSender, creds.OpenId, StringComparison.OrdinalIgnoreCase)) return false;
+        targetOpenId = groupId;
+        return true;
+    }
+
+    /// <summary>
+    /// 判断含图片的敏感回复是否应重定向至主人私聊（E09 修复：默认不在群内直接发送截图，防止群成员窥屏或泄露 UID）。
+    /// </summary>
+    public static (bool ImageToC2cOwner, string ImageTargetOpenId) ResolveImageReplyRoute(
+        bool isC2cRequest,
+        string requestTargetOpenId,
+        string ownerOpenId,
+        bool allowGroupScreenshots)
+    {
+        if (isC2cRequest || allowGroupScreenshots)
+        {
+            return (isC2cRequest, requestTargetOpenId);
+        }
+        return (true, ownerOpenId);
+    }
+
+    private void HandleIncomingMessage(bool isC2c, JsonElement dEl, string? eventId, QqCredentials? creds, CancellationToken ct)
+    {
+        // 每条消息处理前复核当前最新凭据（若主人已解绑配置，立刻拒收并清空授权）
+        var activeCreds = RefreshActiveCredentials();
+        if (activeCreds == null || creds == null || !string.Equals(activeCreds.OpenId, creds.OpenId, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (!TryAuthorizeIncomingEvent(isC2c, dEl, activeCreds, out string targetOpenId)) return;
+
+        string msgId = dEl.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? string.Empty) : string.Empty;
+        string content = dEl.TryGetProperty("content", out var cEl) ? (cEl.GetString() ?? string.Empty) : string.Empty;
+
         if (!string.IsNullOrEmpty(msgId) && !TryMarkMessageSeen(msgId)) return;
+
+        // 证据 3/4：独立记录“已收到主人手机消息”时间戳，让电脑界面真实呈现「等待手机消息 → 已收到 → 回复已提交」
+        LastOwnerMessageReceivedUtc = DateTime.UtcNow;
+        LastOwnerReplyError = string.Empty;
+        StatusChanged?.Invoke();
 
         // 记录主人最新 C2C 消息上下文供后续 4.5 分钟内告警/播报优先复用被动通道
         if (isC2c && !string.IsNullOrEmpty(msgId))
@@ -497,7 +706,7 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
         {
             try
             {
-                string? token = await GetAccessTokenAsync(creds, ct).ConfigureAwait(false);
+                string? token = await GetAccessTokenAsync(activeCreds, ct).ConfigureAwait(false);
                 int seq = 1;
                 int NextSeq() => Interlocked.Increment(ref seq) - 1;
 
@@ -507,10 +716,14 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
                     try { await PostTextMessageAsync(isC2c, targetOpenId, token, ackText, msgId, eventId, NextSeq(), null, ct, NextSeq).ConfigureAwait(false); } catch { }
                 }
 
+                var sessionCtx = isC2c
+                    ? OperationSessionContext.QqPrivate(msgId)
+                    : OperationSessionContext.QqGroup(targetOpenId, msgId);
+
                 CommandReply reply;
                 try
                 {
-                    reply = await _commander.ExecuteAsync(content, AckAsync, ct).ConfigureAwait(false);
+                    reply = await _commander.ExecuteAsync(content, sessionCtx, AckAsync, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -518,24 +731,49 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
                 }
 
                 HandledCommandCount++;
-                LastCommandLog = $"{DateTime.Now:HH:mm:ss} {(isC2c ? "" : "[群]")}「{content.Trim()}」→ {reply.NluReport?.Primary.Kind}";
+                LastCommandLog = $"{DateTime.Now:HH:mm:ss} {(isC2c ? "" : "[群]")}「{PrivacySanitizer.SanitizeFreeText(content, 40)}」→ {reply.NluReport?.Primary.Kind}";
                 RemoteCommandHandled?.Invoke(LastCommandLog);
                 StatusChanged?.Invoke();
 
-                if (string.IsNullOrEmpty(token)) token = await GetAccessTokenAsync(creds, ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(token)) token = await GetAccessTokenAsync(activeCreds, ct).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(token)) return;
 
                 object? keyboard = BuildReplyKeyboardPayload(reply.ButtonRows);
                 if (reply.ImageJpegBytes is { Length: > 0 })
                 {
-                    var (ok, err) = await PostImageMessageAsync(isC2c, targetOpenId, token, reply.ImageJpegBytes, msgId, eventId, NextSeq(), ct).ConfigureAwait(false);
-                    string text = ok ? reply.Text : $"{reply.Text}\n（⚠ 图片发送失败：{err}）";
-                    if (!string.IsNullOrWhiteSpace(text))
-                        await PostTextMessageAsync(isC2c, targetOpenId, token, text, msgId, eventId, NextSeq(), keyboard, ct, NextSeq).ConfigureAwait(false);
+                    bool allowGroupImg = _settingsStore?.Current.QqAllowGroupScreenshots ?? false;
+                    var (imgToC2c, imgTarget) = ResolveImageReplyRoute(isC2c, targetOpenId, activeCreds.OpenId, allowGroupImg);
+                    if (!isC2c && imgToC2c)
+                    {
+                        // E09 + 跨端 09：群内请求截图改私聊发给主人，严格区分文字与图片各自平台回执，绝不把图失败说成已发！
+                        var (txtSub, imgSub, detail) = await SendProactiveImageAlertDetailedAsync(reply.Text ?? "📸 实时画面截图（来自群指令私聊回传）", reply.ImageJpegBytes).ConfigureAwait(false);
+                        string groupAck = BuildGroupScreenshotRedirectAck(txtSub, imgSub, detail);
+                        await PostTextMessageAsync(false, targetOpenId, token, groupAck, msgId, eventId, NextSeq(), null, ct, NextSeq).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var (ok, err) = await PostImageMessageAsync(imgToC2c, imgTarget, token, reply.ImageJpegBytes, msgId, eventId, NextSeq(), ct).ConfigureAwait(false);
+                        string text = ok ? reply.Text : $"{reply.Text}\n（⚠ 图片发送失败：{err}）";
+                        if (!string.IsNullOrWhiteSpace(text))
+                            await PostTextMessageAsync(isC2c, targetOpenId, token, text, msgId, eventId, NextSeq(), keyboard, ct, NextSeq).ConfigureAwait(false);
+                    }
                 }
                 else if (!string.IsNullOrWhiteSpace(reply.Text))
                 {
-                    await PostTextMessageAsync(isC2c, targetOpenId, token, reply.Text, msgId, eventId, NextSeq(), keyboard, ct, NextSeq).ConfigureAwait(false);
+                    bool sentOk = await PostTextMessageAsync(isC2c, targetOpenId, token, reply.Text, msgId, eventId, NextSeq(), keyboard, ct, NextSeq).ConfigureAwait(false);
+                    if (sentOk)
+                    {
+                        LastOwnerReplySubmittedUtc = DateTime.UtcNow;
+                        LastOwnerReplyError = string.Empty;
+                        LastOwnerRoundTripUtc = DateTime.UtcNow;
+                        LastOwnerRoundTripSummary = $"{(isC2c ? "QQ私聊" : "QQ群")}「{PrivacySanitizer.SanitizeFreeText(content, 20)}」已回执";
+                        StatusChanged?.Invoke();
+                    }
+                    else
+                    {
+                        LastOwnerReplyError = "平台拒绝或超时，回复未提交成功，请重试";
+                        StatusChanged?.Invoke();
+                    }
                 }
             }
             catch { }
@@ -553,6 +791,8 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
 
     private bool TryMarkMessageSeen(string msgId)
     {
+        if (_ledgerStore != null && _ledgerStore.FindBySourceMessageId(msgId) != null)
+            return false;
         lock (_dedupLock)
         {
             if (!_seenSet.Add(msgId)) return false;
@@ -872,6 +1112,7 @@ public sealed class QqBotGatewayService : IRemoteBotGateway
     {
         if (_disposed) return;
         _disposed = true;
+        _catalog.CatalogRefreshed -= OnCatalogRefreshed;
         Stop();
         _http.Dispose();
         _tokenLock.Dispose();

@@ -8,7 +8,14 @@
 // 6. V8 草神（纳西妲）扫码采集背包净增校准：含 nahida_collect 的路线自动开跑前采基准、跑中/收尾输出 BAG_SYNC 真实净增，零虚报零重复累加！
 // 7. 向下兼容 BetterGI 0.44~0.67+ 各版本（运行时检测新 API，低版本自动降级不崩溃），同时兼容 Node.js 离线单元测试！
 
-const ENGINE_VERSION = 9;
+const ENGINE_VERSION = 11;
+
+let _stageAutoSeq = 1;
+function ensureStageId(rawId) {
+    const clean = String(rawId || "").trim();
+    if (clean) return clean;
+    return `st_${Date.now().toString(36)}_${(_stageAutoSeq++).toString(36)}`;
+}
 
 function isCancelError(err) {
     const msg = String(err || "");
@@ -36,6 +43,8 @@ function formatLimitLabel(mins) {
 function normalizeStage(s, fallbackName) {
     const kind = (s && s.taskKind) ? String(s.taskKind).toLowerCase() : "pathing";
     return {
+        stageId: ensureStageId(s && s.stageId),
+        operationId: (s && s.operationId) ? String(s.operationId).trim() : "",
         taskKind: kind,
         soloTaskName: (s && s.soloTaskName) ? String(s.soloTaskName) : "",
         inventoryItemNames: Array.isArray(s && s.inventoryItemNames) ? s.inventoryItemNames.map(x => String(x)) : [],
@@ -44,11 +53,15 @@ function normalizeStage(s, fallbackName) {
         remainingMs: Number((s && s.remainingMs) || 0),
         targetItemName: (s && s.targetItemName) ? String(s.targetItemName) : "",
         targetItemCount: Number((s && s.targetItemCount) || 0),
+        goalMode: (s && s.goalMode) ? String(s.goalMode).trim().toLowerCase() : "delta",
         bagSyncItemName: (s && s.bagSyncItemName) ? String(s.bagSyncItemName).trim() : "",
         bagSyncInterval: Math.max(1, Number((s && s.bagSyncInterval) || 5)),
         partyName: (s && s.partyName) ? String(s.partyName) : "",
-        // V9 参数化秘境 / 地脉 / 首领扩展字段（默认严格保护脆弱树脂）
+        requirePartySwitch: Boolean(s && s.requirePartySwitch === true),
+        // V9/V11 参数化秘境 / 地脉 / 首领扩展字段（默认严格保护脆弱树脂与指定秘境语义）
         domainName: (s && s.domainName) ? String(s.domainName).trim() : "",
+        requireExactDomain: (s && typeof s.requireExactDomain === "boolean") ? s.requireExactDomain : true,
+        allowGenericDomainFallback: Boolean(s && s.allowGenericDomainFallback === true),
         roundCount: Math.max(0, Number((s && s.roundCount) || 0)),
         sundaySelectedValue: (s && s.sundaySelectedValue) ? String(s.sundaySelectedValue).trim() : "",
         autoArtifactSalvage: Boolean(s && s.autoArtifactSalvage),
@@ -85,7 +98,10 @@ function formatRewardObject(resObj) {
 }
 
 function computeInitialCmdWatermark(prevRuntime, initQueue, nowMs) {
-    let seq = (prevRuntime && typeof prevRuntime.lastHandledCmdSeq === "number" && prevRuntime.lastHandledCmdSeq > 0)
+    const prevGen = (prevRuntime && typeof prevRuntime.queueGeneration === "string") ? prevRuntime.queueGeneration : "";
+    const curGen = (initQueue && typeof initQueue.queueGeneration === "string") ? initQueue.queueGeneration : "";
+    // 若世代发生变化（队列重建），从 0 起算但跳过超过 10 分钟的历史过期命令
+    let seq = (prevRuntime && typeof prevRuntime.lastHandledCmdSeq === "number" && prevRuntime.lastHandledCmdSeq > 0 && (!curGen || !prevGen || prevGen === curGen))
         ? prevRuntime.lastHandledCmdSeq
         : 0;
     if (seq === 0 && initQueue && Array.isArray(initQueue.commands)) {
@@ -98,15 +114,18 @@ function computeInitialCmdWatermark(prevRuntime, initQueue, nowMs) {
     return seq;
 }
 
-function computePlanSignature(stages) {
+function computePlanSignature(stages, ownerAccountKey) {
     if (!Array.isArray(stages) || stages.length === 0) return "";
-    const parts = [];
+    const parts = [String(ownerAccountKey || "").trim().toLowerCase()];
     for (const raw of stages) {
         const s = normalizeStage(raw);
-        const rCnt = s.routes.length;
-        const rFirst = rCnt > 0 ? s.routes[0] : "";
-        const rLast = rCnt > 0 ? s.routes[rCnt - 1] : "";
-        parts.push(`${s.taskKind}|${s.groupName}|${s.soloTaskName}|${s.domainName}|${s.leyLineType}|${s.bossName}|${s.roundCount}|${s.durationMinutes}|${s.targetItemName}|${s.targetItemCount}|${s.partyName}|${rCnt}|${rFirst}|${rLast}`);
+        const allRoutes = s.routes.join(",");
+        parts.push(
+            `${s.taskKind}|${s.groupName}|${s.soloTaskName}|${s.domainName}|${s.sundaySelectedValue}|` +
+            `${s.autoArtifactSalvage ? 1 : 0}|${s.allowFragileResin ? 1 : 0}|` +
+            `${s.leyLineType}|${s.leyLineCountry}|${s.friendshipPartyName}|${s.bossName}|` +
+            `${s.roundCount}|${s.durationMinutes}|${s.targetItemName}|${s.targetItemCount}|${s.partyName}|${s.routes.length}|${allRoutes}`
+        );
     }
     const text = parts.join(";");
     // 确定性 FNV-1a 64-bit 风格双哈希（不依赖 Node crypto，BetterGI V8 沙箱与 Node 100% 通用）
@@ -255,39 +274,54 @@ async function runSchedulerEngine(env) {
         return `.*${escapeRegexChars(core)}.*`;
     }
 
-    async function switchPartySafe(partyName) {
+    async function switchPartySafe(partyName, preferStatueFirst) {
         const target = sanitizePartyName(partyName);
-        if (!target) return;
+        if (!target) return false;
         logApi.info("[定时排班] 尝试切换队伍: {0}", target);
         let switchedOk = false;
         const fuzzy = buildFuzzyPartyPattern(target);
         try {
-            if (await genshinApi.switchParty(target)) {
-                switchedOk = true;
-            } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
-                logApi.info("[定时排班] 通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
-                switchedOk = true;
-            } else {
-                logApi.info("[定时排班] 直接换队失败，前往七天神像重试...");
+            if (preferStatueFirst) {
+                // 实机 Bug #3 修复：运行中热换队往往处于野外战斗/受击/地形中，先传七天神像安全点脱战回血再换队，彻底避免原地卡死 20 秒失败！
+                logApi.info("[定时排班] 运行中热换队，先前往七天神像安全点脱战再切换队伍...");
                 await genshinApi.tpToStatueOfTheSeven();
                 await genshinApi.returnMainUi();
                 if (await genshinApi.switchParty(target)) {
                     switchedOk = true;
                 } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
-                    logApi.info("[定时排班] 七天神像处通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
+                    logApi.info("[定时排班] 七天神像安全点通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
                     switchedOk = true;
                 }
                 await genshinApi.returnMainUi();
+            } else {
+                if (await genshinApi.switchParty(target)) {
+                    switchedOk = true;
+                } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
+                    logApi.info("[定时排班] 通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
+                    switchedOk = true;
+                } else {
+                    logApi.info("[定时排班] 直接换队失败，前往七天神像安全点重试...");
+                    await genshinApi.tpToStatueOfTheSeven();
+                    await genshinApi.returnMainUi();
+                    if (await genshinApi.switchParty(target)) {
+                        switchedOk = true;
+                    } else if (fuzzy && fuzzy !== target && await genshinApi.switchParty(fuzzy)) {
+                        logApi.info("[定时排班] 七天神像处通过 OCR 容错正则成功切换队伍: {0} ({1})", target, fuzzy);
+                        switchedOk = true;
+                    }
+                    await genshinApi.returnMainUi();
+                }
             }
             if (switchedOk) {
                 await sleepFn(350);
             }
         } catch (e) {
             if (isCancelError(e)) throw e;
-            logApi.warn("[定时排班] 切换队伍异常（可能处于联机或不可换队状态），保持当前队伍继续: {0}", String(e));
+            logApi.warn("[定时排班] 切换队伍异常（可能处于联机或不可换队状态），保持当前队伍: {0}", String(e));
             try { await genshinApi.returnMainUi(); } catch (_) {}
         }
         logApi.info(`[HUD_SCHEDULER] PARTY_SWITCHED NAME="${sanitizeLogToken(target)}" OK=${switchedOk ? 1 : 0}`);
+        return switchedOk;
     }
 
     function tryFindOcrCenter(keywords, x, y, w, h) {
@@ -390,6 +424,53 @@ async function runSchedulerEngine(env) {
         return false;
     }
 
+    const engineRunId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const recentCommandAcks = [];
+    const recentGoalResults = [];
+    let activeQueueGeneration = "";
+    let ownerAccountKey = "";
+
+    function recordCommandAck(seq, type, status, reason, extra) {
+        recentCommandAcks.push({
+            queueGeneration: activeQueueGeneration,
+            operationId: extra && extra.operationId ? String(extra.operationId) : "",
+            stageId: extra && extra.stageId ? String(extra.stageId) : "",
+            seq: Number(seq) || 0,
+            type: String(type || ""),
+            status: String(status || "applied"),
+            reason: String(reason || ""),
+            observedValue: extra && extra.observedValue ? String(extra.observedValue) : ""
+        });
+        while (recentCommandAcks.length > 30) recentCommandAcks.shift();
+    }
+
+    function recordGoalResult(r) {
+        const entry = {
+            operationId: String(r.operationId || ""),
+            stageId: String(r.stageId || ""),
+            groupName: String(r.groupName || ""),
+            itemName: String(r.itemName || ""),
+            goalMode: String(r.goalMode || "delta"),
+            status: String(r.status || "unverified"),
+            baselineCount: typeof r.baselineCount === "number" ? r.baselineCount : null,
+            finalCount: typeof r.finalCount === "number" ? r.finalCount : null,
+            gainedCount: typeof r.gainedCount === "number" ? r.gainedCount : null,
+            goalCount: Number(r.goalCount || 0),
+            completedRuns: Number(r.completedRuns || 0),
+            plannedRuns: Number(r.plannedRuns || 0),
+            reason: String(r.reason || ""),
+            updatedAtUtcMs: Date.now()
+        };
+        recentGoalResults.push(entry);
+        while (recentGoalResults.length > 30) recentGoalResults.shift();
+        const bStr = entry.baselineCount === null ? -1 : entry.baselineCount;
+        const fStr = entry.finalCount === null ? -1 : entry.finalCount;
+        const gStr = entry.gainedCount === null ? -1 : entry.gainedCount;
+        logApi.info(
+            `[HUD_SCHEDULER] GOAL_RESULT OP="${sanitizeLogToken(entry.operationId)}" STAGE="${sanitizeLogToken(entry.stageId)}" GROUP="${sanitizeLogToken(entry.groupName)}" ITEM="${sanitizeLogToken(entry.itemName)}" MODE="${sanitizeLogToken(entry.goalMode)}" STATUS="${sanitizeLogToken(entry.status)}" BASE=${bStr} FINAL=${fStr} GAINED=${gStr} GOAL=${entry.goalCount} REASON="${sanitizeLogToken(entry.reason)}"`
+        );
+    }
+
     function writeRuntimeMirror(mode, active, activeDone, stack, queue, standbyOnComplete, lastCmdSeq, activeTriggers) {
         const now = new Date();
         const pad = (n) => String(n).padStart(2, "0");
@@ -405,11 +486,17 @@ async function runSchedulerEngine(env) {
             const lim = q.durationMinutes > 0 ? `(${formatLimitLabel(q.durationMinutes)})` : (q.targetItemCount > 0 ? `(${q.targetItemCount}个)` : "");
             return q.groupName + lim;
         });
+        const queueStageIds = (queue || []).map((q) => q.stageId || "");
         writeJsonSafe("runtime_state.json", {
             updatedAt: ts,
+            updatedAtUtcMs: Date.now(),
+            engineRunId: engineRunId,
+            queueGeneration: activeQueueGeneration,
+            ownerAccountKey: ownerAccountKey,
             engineVersion: ENGINE_VERSION,
             mode: mode,
             activeGroup: active ? active.groupName : "",
+            activeStageId: active ? (active.stageId || "") : "",
             activeTaskKind: active ? active.taskKind : "pathing",
             activeIsInterrupt: active ? Boolean(active.isInterrupt) : false,
             activeDone: activeDone || 0,
@@ -421,9 +508,12 @@ async function runSchedulerEngine(env) {
             suspendedSummary: summarizeSuspended(stack),
             suspendedStack: stackDetails,
             queuedGroups: queueDetails,
+            queuedStageIds: queueStageIds,
             activeTriggers: Array.isArray(activeTriggers) ? activeTriggers : [],
             standbyOnComplete: Boolean(standbyOnComplete),
-            lastHandledCmdSeq: lastCmdSeq || 0
+            lastHandledCmdSeq: lastCmdSeq || 0,
+            recentCommandAcks: recentCommandAcks.slice(),
+            recentGoalResults: recentGoalResults.slice()
         });
     }
 
@@ -437,6 +527,7 @@ async function runSchedulerEngine(env) {
         return;
     }
 
+    ownerAccountKey = (initialPlan && initialPlan.ownerAccountKey) ? String(initialPlan.ownerAccountKey).trim() : "";
     let activeTriggers = applyActiveTriggers(readJsonSafe("triggers_pref.json", ["AutoPick"]));
     let resumeEnabled = initialPlan.resumeFromBreakpoint !== false;
     let standbyOnComplete = initialPlan.standbyOnComplete === true;
@@ -444,12 +535,13 @@ async function runSchedulerEngine(env) {
 
     const prevRuntime = readJsonSafe("runtime_state.json", null);
     const initQueue = readJsonSafe("command_queue.json", null);
+    activeQueueGeneration = (initQueue && typeof initQueue.queueGeneration === "string") ? initQueue.queueGeneration : "";
     let lastCmdSeq = computeInitialCmdWatermark(prevRuntime, initQueue, Date.now());
 
     const scheduleUpdatedAt = (initialPlan && initialPlan.updatedAt) ? String(initialPlan.updatedAt) : "";
     const schedulePlanSignature = (initialPlan && initialPlan.planSignature)
         ? String(initialPlan.planSignature)
-        : computePlanSignature(hasInitialStages ? initialPlan.stages : []);
+        : computePlanSignature(hasInitialStages ? initialPlan.stages : [], ownerAccountKey);
     const pendingQueue = hasInitialStages
         ? initialPlan.stages.map((s, idx) => normalizeStage(s, "阶段" + (idx + 1)))
         : [];
@@ -518,12 +610,308 @@ async function runSchedulerEngine(env) {
     function pullNewCommands() {
         const q = readJsonSafe("command_queue.json", null);
         if (!q || !Array.isArray(q.commands)) return [];
+        const fileGen = (typeof q.queueGeneration === "string") ? q.queueGeneration : "";
+        if (fileGen && activeQueueGeneration && fileGen !== activeQueueGeneration) {
+            activeQueueGeneration = fileGen;
+            lastCmdSeq = 0;
+        } else if (fileGen && !activeQueueGeneration) {
+            activeQueueGeneration = fileGen;
+        }
         const fresh = [];
         for (const c of q.commands) {
             if (c && typeof c.seq === "number" && c.seq > lastCmdSeq) fresh.push(c);
         }
         fresh.sort((a, b) => a.seq - b.seq);
+        // 实机 Bug #3c 修复：同一批次积压了多条 SWITCH_PARTY 时（例如用户先打错队名又立刻纠正），自动合并只执行最新一条，旧的标 superseded！
+        let lastSwitchIdx = -1;
+        for (let i = 0; i < fresh.length; i++) {
+            if (String(fresh[i].type || "").toUpperCase() === "SWITCH_PARTY") lastSwitchIdx = i;
+        }
+        if (lastSwitchIdx > 0) {
+            const compacted = [];
+            for (let i = 0; i < fresh.length; i++) {
+                const c = fresh[i];
+                if (i < lastSwitchIdx && String(c.type || "").toUpperCase() === "SWITCH_PARTY") {
+                    lastCmdSeq = Math.max(lastCmdSeq, Number(c.seq) || 0);
+                    recordCommandAck(c.seq, "SWITCH_PARTY", "superseded", "replaced_by_newer_switch_party", { operationId: c.operationId || "" });
+                } else {
+                    compacted.push(c);
+                }
+            }
+            return compacted;
+        }
         return fresh;
+    }
+
+    function applyRemoveQueueItem(cmd) {
+        const targetId = (cmd && cmd.stageId) ? String(cmd.stageId).trim() : "";
+        if (targetId) {
+            const foundIdx = pendingQueue.findIndex(q => q && q.stageId === targetId);
+            if (foundIdx >= 0) {
+                pendingQueue.splice(foundIdx, 1);
+                return { status: "applied", reason: `removed_by_id:${targetId}` };
+            }
+            // A07 修复：已指定 stageId 但在队列中找不到时绝不退回旧索引误删下一个任务！
+            return { status: "noop", reason: `stage_not_found:${targetId}` };
+        }
+        const rmIdx = Number(cmd && cmd.index);
+        if (Number.isInteger(rmIdx) && rmIdx >= 0 && rmIdx < pendingQueue.length) {
+            pendingQueue.splice(rmIdx, 1);
+            return { status: "applied", reason: `removed_by_index:${rmIdx}` };
+        }
+        return { status: "noop", reason: "index_out_of_range" };
+    }
+
+    function extractInterruptStages(cmd) {
+        if (Array.isArray(cmd.stages) && cmd.stages.length > 0) {
+            return cmd.stages.map((s, i) => normalizeStage(s, `插队阶段${i + 1}`));
+        }
+        if (cmd.stage) {
+            return [normalizeStage(cmd.stage, "插队任务")];
+        }
+        return [];
+    }
+
+    // A03 + A07 + A11 统一三态命令处理器（running / standby / gate_standby 共用，杜绝大门待命吞掉清队/删队，且对不支持动作发明确 rejected 回执！）
+    async function handleSharedCommand(mode, cmd, activeCtx) {
+        lastCmdSeq = cmd.seq;
+        const t = String(cmd.type || "").toUpperCase();
+        const cmdMeta = { operationId: cmd.operationId || "", stageId: cmd.stageId || "" };
+        const res = { breakLoop: false, wakeUp: false, wantEnterGate: false, cancelled: false, wasInterruptedOut: false };
+
+        if (t === "INTERRUPT") {
+            const stages = extractInterruptStages(cmd);
+            if (stages.length === 0) {
+                recordCommandAck(cmd.seq, t, "rejected", "empty_interrupt_stages", cmdMeta);
+                return res;
+            }
+            if (mode === "running" && activeCtx && activeCtx.task) {
+                const frozen = {
+                    ...activeCtx.task,
+                    remainingMs: activeCtx.deadlineMs > 0 ? Math.max(60000, activeCtx.deadlineMs - Date.now()) : 0,
+                    nextIdx: activeCtx.routeIdx
+                };
+                interruptStack.push(frozen);
+                res.wasInterruptedOut = true;
+                logApi.info(`[HUD_SCHEDULER] INTERRUPT_PUSH NEW="${sanitizeLogToken(stages.map(s => s.groupName).join("→"))}" SUSPENDED="${sanitizeLogToken(frozen.groupName)}" DEPTH=${interruptStack.length}`);
+            }
+            // A03 修复：多阶段插队按倒序将第 2..N 段压入 interruptStack，第 1 段设为 nextImmediateTask，确保全部阶段按原顺序完整执行后才恢复底层被冻结任务！
+            for (let i = stages.length - 1; i >= 1; i--) {
+                stages[i].isInterrupt = (mode === "running");
+                interruptStack.push(stages[i]);
+            }
+            stages[0].isInterrupt = (mode === "running");
+            nextImmediateTask = stages[0];
+            res.breakLoop = (mode === "running");
+            res.wakeUp = true;
+            res.wantEnterGate = (mode === "gate_standby");
+            recordCommandAck(cmd.seq, t, "applied", `stages=${stages.length}`, { operationId: cmd.operationId || stages[0].operationId || "", stageId: stages[0].stageId || "" });
+            return res;
+        }
+
+        if (t === "ENQUEUE") {
+            if (!Array.isArray(cmd.stages) || cmd.stages.length === 0) {
+                recordCommandAck(cmd.seq, t, "rejected", "empty_enqueue_stages", cmdMeta);
+                return res;
+            }
+            const normalized = cmd.stages.map(raw => normalizeStage(raw));
+            for (const st of normalized) pendingQueue.push(st);
+            if (pendingQueue.length > 0) {
+                res.wakeUp = true;
+                res.wantEnterGate = (mode === "gate_standby");
+            }
+            recordCommandAck(cmd.seq, t, "applied", `added=${normalized.length}`, { operationId: cmd.operationId || normalized[0].operationId || "", stageId: normalized[0].stageId || "" });
+            return res;
+        }
+
+        if (t === "REPLACE_ALL") {
+            if (!Array.isArray(cmd.stages)) {
+                recordCommandAck(cmd.seq, t, "rejected", "missing_stages", cmdMeta);
+                return res;
+            }
+            if (typeof cmd.standbyOnComplete === "boolean") standbyOnComplete = cmd.standbyOnComplete;
+            if (typeof cmd.resumeFromBreakpoint === "boolean") resumeEnabled = cmd.resumeFromBreakpoint;
+            interruptStack.length = 0;
+            pendingQueue.length = 0;
+            const normalized = cmd.stages.map(raw => normalizeStage(raw));
+            for (const st of normalized) pendingQueue.push(st);
+            res.breakLoop = (mode === "running");
+            res.wakeUp = pendingQueue.length > 0;
+            res.wantEnterGate = (mode === "gate_standby");
+            recordCommandAck(cmd.seq, t, "applied", `replaced=${pendingQueue.length}`, { operationId: cmd.operationId || (normalized[0]?.operationId || ""), stageId: normalized[0]?.stageId || "" });
+            return res;
+        }
+
+        if (t === "REMOVE_QUEUE_AT") {
+            const rm = applyRemoveQueueItem(cmd);
+            recordCommandAck(cmd.seq, t, rm.status, rm.reason, cmdMeta);
+            return res;
+        }
+
+        if (t === "CLEAR_QUEUE") {
+            const prevLen = pendingQueue.length;
+            pendingQueue.length = 0;
+            recordCommandAck(cmd.seq, t, "applied", `cleared=${prevLen}`, cmdMeta);
+            return res;
+        }
+
+        if (t === "SET_TRIGGERS" && Array.isArray(cmd.triggers)) {
+            activeTriggers = applyActiveTriggers(cmd.triggers);
+            logApi.info(`[HUD_SCHEDULER] TRIGGERS_UPDATED ACTIVE="${sanitizeLogToken(activeTriggers.join(","))}"`);
+            recordCommandAck(cmd.seq, t, "applied", `triggers=${activeTriggers.length}`);
+            return res;
+        }
+
+        if (t === "RELOAD_PROGRESS") {
+            progressMap = readJsonSafe("progress.json", {});
+            recordCommandAck(cmd.seq, t, "applied", "reloaded");
+            return res;
+        }
+
+        if (t === "SET_STANDBY") {
+            standbyOnComplete = Boolean(cmd.standbyOnComplete);
+            recordCommandAck(cmd.seq, t, "applied", `standby=${standbyOnComplete}`);
+            return res;
+        }
+
+        if (t === "EXIT_STANDBY") {
+            standbyOnComplete = false;
+            recordCommandAck(cmd.seq, t, "applied", "exit_standby");
+            return res;
+        }
+
+        if (t === "ENTER_FROM_GATE") {
+            if (mode === "gate_standby") {
+                res.wantEnterGate = true;
+                res.wakeUp = true;
+                recordCommandAck(cmd.seq, t, "applied", "entering_gate");
+            } else if (mode === "standby") {
+                await enterFromGateSafe();
+                if (interruptStack.length > 0 || pendingQueue.length > 0) res.wakeUp = true;
+                recordCommandAck(cmd.seq, t, "applied", "entered_from_standby");
+            } else {
+                recordCommandAck(cmd.seq, t, "noop", "already_running");
+            }
+            return res;
+        }
+
+        if (t === "SWITCH_PARTY" && cmd.partyName) {
+            if (mode === "gate_standby") {
+                recordCommandAck(cmd.seq, t, "rejected", "unsupported_in_gate_standby", { operationId: cmd.operationId || "" });
+                return res;
+            }
+            // 实验⑤ + 实机 Bug #3 修复：运行中热换队默认先传七天神像安全点；严格依据 switchPartySafe 返回值写 applied 或 failed，绝不把失败写成 applied！
+            const ok = await switchPartySafe(String(cmd.partyName), mode === "running");
+            recordCommandAck(
+                cmd.seq,
+                t,
+                ok ? "applied" : "failed",
+                ok ? `party=${cmd.partyName}` : `party_switch_failed:${cmd.partyName}`,
+                { operationId: cmd.operationId || "", observedValue: ok ? String(cmd.partyName) : "" }
+            );
+            return res;
+        }
+
+        if (t === "LOGOUT_TO_GATE") {
+            if (mode === "gate_standby") {
+                recordCommandAck(cmd.seq, t, "noop", "already_in_gate_standby");
+                return res;
+            }
+            const loOk = await logoutToGateSafe();
+            if (!loOk) {
+                logApi.info("[HUD_SCHEDULER] GATE_LOGOUT_FAILED");
+                recordCommandAck(cmd.seq, t, "rejected", "gate_logout_failed");
+                return res;
+            }
+            if (mode === "running" && activeCtx && activeCtx.task) {
+                interruptStack.push({
+                    ...activeCtx.task,
+                    remainingMs: activeCtx.deadlineMs > 0 ? Math.max(60000, activeCtx.deadlineMs - Date.now()) : 0,
+                    nextIdx: activeCtx.routeIdx
+                });
+            }
+            standbyOnComplete = true;
+            recordCommandAck(cmd.seq, t, "applied", "entered_gate_standby");
+            if (!(await waitInGateStandbyLoop())) {
+                res.cancelled = true;
+                return res;
+            }
+            if (mode === "running") {
+                res.wasInterruptedOut = true;
+                res.breakLoop = true;
+            } else if (nextImmediateTask || interruptStack.length > 0 || pendingQueue.length > 0) {
+                res.wakeUp = true;
+            }
+            return res;
+        }
+
+        if (t === "UPDATE_QUEUED_STAGE") {
+            const targetSid = String(cmd.stageId || "").trim();
+            if (!targetSid) {
+                recordCommandAck(cmd.seq, t, "rejected", "missing_stage_id");
+                return res;
+            }
+            const idx = pendingQueue.findIndex(q => q && q.stageId === targetSid);
+            if (idx < 0) {
+                recordCommandAck(cmd.seq, t, "noop", "stage_not_in_queue", "", targetSid);
+                return res;
+            }
+            const st = pendingQueue[idx];
+            if (typeof cmd.targetItemCount === "number" && cmd.targetItemCount >= 0) {
+                st.targetItemCount = Math.floor(cmd.targetItemCount);
+                if (st.targetItemCount > 0 && !st.targetItemName) st.targetItemName = st.groupName;
+            }
+            if (typeof cmd.durationMinutes === "number" && cmd.durationMinutes >= 0) {
+                st.durationMinutes = Math.floor(cmd.durationMinutes);
+            }
+            if (typeof cmd.goalMode === "string" && cmd.goalMode.trim()) {
+                st.goalMode = cmd.goalMode.trim().toLowerCase();
+            }
+            logApi.info(`[HUD_SCHEDULER] STAGE_UPDATED STAGE_ID="${sanitizeLogToken(targetSid)}" GROUP="${sanitizeLogToken(st.groupName)}" COUNT=${st.targetItemCount} MIN=${st.durationMinutes}`);
+            recordCommandAck(cmd.seq, t, "applied", "queued_stage_updated", `${st.groupName}:${st.targetItemCount}`, targetSid);
+            return res;
+        }
+
+        if (t === "UPDATE_ACTIVE_STAGE") {
+            const targetSid = String(cmd.stageId || "").trim();
+            if (mode !== "running" || !activeCtx || !activeCtx.task) {
+                recordCommandAck(cmd.seq, t, "rejected", `unsupported_in_${mode}`, "", targetSid);
+                return res;
+            }
+            if (targetSid && activeCtx.task.stageId !== targetSid) {
+                recordCommandAck(cmd.seq, t, "noop", "stage_not_active", "", targetSid);
+                return res;
+            }
+            const st = activeCtx.task;
+            if (typeof cmd.targetItemCount === "number" && cmd.targetItemCount >= 0) {
+                st.targetItemCount = Math.floor(cmd.targetItemCount);
+                if (st.targetItemCount > 0 && !st.targetItemName) st.targetItemName = st.groupName;
+            }
+            if (typeof cmd.durationMinutes === "number" && cmd.durationMinutes >= 0) {
+                st.durationMinutes = Math.floor(cmd.durationMinutes);
+            }
+            if (typeof cmd.goalMode === "string" && cmd.goalMode.trim()) {
+                st.goalMode = cmd.goalMode.trim().toLowerCase();
+            }
+            logApi.info(`[HUD_SCHEDULER] STAGE_UPDATED STAGE_ID="${sanitizeLogToken(st.stageId)}" GROUP="${sanitizeLogToken(st.groupName)}" COUNT=${st.targetItemCount} MIN=${st.durationMinutes}`);
+            recordCommandAck(cmd.seq, t, "applied", "active_stage_updated", `${st.groupName}:${st.targetItemCount}`, st.stageId);
+            res.activeStageUpdated = true;
+            return res;
+        }
+
+        if (t === "RESUME_STACK" || t === "SKIP_STAGE") {
+            if (mode === "running" && activeCtx && activeCtx.task) {
+                logApi.info(`[HUD_SCHEDULER] STAGE_SKIPPED GROUP="${sanitizeLogToken(activeCtx.task.groupName)}" DONE=${activeCtx.routeIdx}`);
+                res.breakLoop = true;
+                recordCommandAck(cmd.seq, t, "applied", "stage_skipped");
+            } else {
+                recordCommandAck(cmd.seq, t, "rejected", `unsupported_in_${mode}`);
+            }
+            return res;
+        }
+
+        recordCommandAck(cmd.seq, t, "rejected", "unknown_command_type");
+        return res;
     }
 
     async function waitInGateStandbyLoop() {
@@ -539,36 +927,13 @@ async function runSchedulerEngine(env) {
             }
             let receivedNewTrigger = false;
             for (const gc of pullNewCommands()) {
-                lastCmdSeq = gc.seq;
-                const gt = String(gc.type || "").toUpperCase();
-                if (gt === "ENTER_FROM_GATE") {
+                const outcome = await handleSharedCommand("gate_standby", gc, null);
+                if (outcome.cancelled) return false;
+                if (outcome.wantEnterGate) {
                     wantEnterGate = true;
                     receivedNewTrigger = true;
-                } else if (gt === "RELOAD_PROGRESS") {
-                    progressMap = readJsonSafe("progress.json", {});
-                } else if (gt === "SET_TRIGGERS" && Array.isArray(gc.triggers)) {
-                    activeTriggers = applyActiveTriggers(gc.triggers);
-                    logApi.info(`[HUD_SCHEDULER] TRIGGERS_UPDATED ACTIVE="${sanitizeLogToken(activeTriggers.join(","))}"`);
-                } else if (gt === "INTERRUPT" && gc.stage) {
-                    const fast = normalizeStage(gc.stage, "插队任务");
-                    fast.isInterrupt = true;
-                    nextImmediateTask = fast;
-                    wantEnterGate = true;
-                    receivedNewTrigger = true;
-                } else if (gt === "REPLACE_ALL" && Array.isArray(gc.stages)) {
-                    interruptStack.length = 0;
-                    pendingQueue.length = 0;
-                    for (const raw of gc.stages) pendingQueue.push(normalizeStage(raw));
-                    wantEnterGate = true;
-                    receivedNewTrigger = true;
-                } else if (gt === "ENQUEUE" && Array.isArray(gc.stages)) {
-                    for (const raw of gc.stages) pendingQueue.push(normalizeStage(raw));
-                    if (pendingQueue.length > 0) {
-                        wantEnterGate = true;
-                        receivedNewTrigger = true;
-                    }
                 }
-                writeRuntimeMirror("gate_standby", null, 0, interruptStack, pendingQueue, true, lastCmdSeq, activeTriggers);
+                writeRuntimeMirror("gate_standby", null, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
             }
 
             // V2-Bug-14 修复：统一检查进门返回值，进门失败绝不在门外空跑，并按间隔自动重试直到成功或取消！
@@ -613,8 +978,18 @@ async function runSchedulerEngine(env) {
             }
         } else if (saType === "SWITCH_PARTY" && initialPlan.startupAction.partyName) {
             try {
-                await switchPartySafe(String(initialPlan.startupAction.partyName));
-                if (pendingQueue.length === 0) lastStandbyReason = "PARTY_SWITCHED";
+                const swOk = await switchPartySafe(String(initialPlan.startupAction.partyName), false);
+                if (pendingQueue.length === 0) lastStandbyReason = swOk ? "PARTY_SWITCHED" : "PARTY_SWITCH_FAILED";
+                if (!swOk) {
+                    recordGoalResult({
+                        operationId: initialPlan.startupAction.operationId || "",
+                        stageId: "startup_switch_party",
+                        groupName: String(initialPlan.startupAction.partyName),
+                        goalMode: "routes",
+                        status: "failed",
+                        reason: "PARTY_SWITCH_FAILED"
+                    });
+                }
             } catch (err) {
                 if (isCancelError(err)) {
                     writeRuntimeMirror("cancelled", null, 0, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
@@ -680,52 +1055,13 @@ async function runSchedulerEngine(env) {
                     return;
                 }
                 for (const cmd of pullNewCommands()) {
-                    lastCmdSeq = cmd.seq;
-                    const t = String(cmd.type || "").toUpperCase();
-                    if (t === "INTERRUPT" && cmd.stage) {
-                        const st = normalizeStage(cmd.stage, "远程任务");
-                        st.isInterrupt = false;
-                        nextImmediateTask = st;
+                    const outcome = await handleSharedCommand("standby", cmd, null);
+                    writeRuntimeMirror("standby", null, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                    if (outcome.cancelled) return;
+                    if (outcome.wakeUp) {
                         woken = true;
                         break;
-                    } else if (t === "ENQUEUE" && Array.isArray(cmd.stages)) {
-                        for (const raw of cmd.stages) pendingQueue.push(normalizeStage(raw));
-                        if (pendingQueue.length > 0) woken = true;
-                    } else if (t === "REPLACE_ALL" && Array.isArray(cmd.stages)) {
-                        if (typeof cmd.standbyOnComplete === "boolean") standbyOnComplete = cmd.standbyOnComplete;
-                        if (typeof cmd.resumeFromBreakpoint === "boolean") resumeEnabled = cmd.resumeFromBreakpoint;
-                        pendingQueue.length = 0;
-                        for (const raw of cmd.stages) pendingQueue.push(normalizeStage(raw));
-                        if (pendingQueue.length > 0) woken = true;
-                    } else if (t === "SET_TRIGGERS" && Array.isArray(cmd.triggers)) {
-                        activeTriggers = applyActiveTriggers(cmd.triggers);
-                        logApi.info(`[HUD_SCHEDULER] TRIGGERS_UPDATED ACTIVE="${sanitizeLogToken(activeTriggers.join(","))}"`);
-                    } else if (t === "SWITCH_PARTY" && cmd.partyName) {
-                        await switchPartySafe(String(cmd.partyName));
-                    } else if (t === "RELOAD_PROGRESS") {
-                        progressMap = readJsonSafe("progress.json", {});
-                    } else if (t === "LOGOUT_TO_GATE") {
-                        const loOk = await logoutToGateSafe();
-                        if (!loOk) {
-                            logApi.info("[HUD_SCHEDULER] GATE_LOGOUT_FAILED");
-                        } else {
-                            if (!(await waitInGateStandbyLoop())) return;
-                            if (nextImmediateTask || interruptStack.length > 0 || pendingQueue.length > 0) woken = true;
-                        }
-                    } else if (t === "ENTER_FROM_GATE") {
-                        await enterFromGateSafe();
-                        if (interruptStack.length > 0 || pendingQueue.length > 0) woken = true;
-                    } else if (t === "SET_STANDBY") {
-                        standbyOnComplete = Boolean(cmd.standbyOnComplete);
-                    } else if (t === "EXIT_STANDBY") {
-                        standbyOnComplete = false;
-                    } else if (t === "REMOVE_QUEUE_AT") {
-                        const rmIdx = Number(cmd.index);
-                        if (rmIdx >= 0 && rmIdx < pendingQueue.length) pendingQueue.splice(rmIdx, 1);
-                    } else if (t === "CLEAR_QUEUE") {
-                        pendingQueue.length = 0;
                     }
-                    writeRuntimeMirror("standby", null, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
                 }
             }
             continue;
@@ -832,15 +1168,58 @@ async function runSchedulerEngine(env) {
                     if ("UseFragileResin" in param) param.UseFragileResin = Boolean(task.allowFragileResin);
                     if ("useFragileResin" in param) param.useFragileResin = Boolean(task.allowFragileResin);
                     res = await runDomainFn(param);
+                } else if (domainName && task.requireExactDomain !== false && !task.allowGenericDomainFallback) {
+                    // 实验④修复：宿主缺少参数化指定秘境接口且用户未显式授权按当前界面设置运行时，严禁静默降级为无参 AutoDomain 消耗树脂！
+                    lastStandbyReason = "FAILED";
+                    recordGoalResult({
+                        operationId: task.operationId,
+                        stageId: task.stageId,
+                        groupName: task.groupName,
+                        goalMode: "runs",
+                        status: "failed",
+                        completedRuns: 0,
+                        plannedRuns: roundNum,
+                        reason: "HOST_LACKS_PARAM_DOMAIN"
+                    });
+                    writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                    logApi.warn(`[定时排班] 已拦截【${domainName}】：当前宿主不支持指定秘境参数接口，为防止误耗树脂已暂停，等待玩家确认是否改用 BetterGI 当前设置。`);
+                    logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="已拦截: 当前环境无法保证刷指定秘境(${sanitizeLogToken(domainName)})"`);
+                    activeTriggers = applyActiveTriggers(activeTriggers);
+                    continue;
                 } else {
-                    if (cleanParty) await switchPartySafe(cleanParty);
-                    logApi.warn("[定时排班] 当前 BetterGI 版本不支持参数化 AutoDomainParam，已优雅降级执行原生 AutoDomain（使用 BetterGI 界面当前所选秘境）。");
+                    if (cleanParty) {
+                        const partyOk = await switchPartySafe(cleanParty, false);
+                        if (!partyOk && task.requirePartySwitch) {
+                            lastStandbyReason = "FAILED";
+                            recordGoalResult({
+                                operationId: task.operationId,
+                                stageId: task.stageId,
+                                groupName: task.groupName,
+                                goalMode: "runs",
+                                status: "failed",
+                                reason: "PARTY_SWITCH_FAILED"
+                            });
+                            logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="失败: 前置换队未成功"`);
+                            continue;
+                        }
+                    }
+                    logApi.warn("[定时排班] 已按用户授权降级执行原生 AutoDomain（使用 BetterGI 界面当前所选秘境）。");
                     res = await dispatcherApi.runTask(createSoloTask("AutoDomain"));
                 }
                 emitRewardsMarker("domain", task.groupName, res);
                 const statusText = formatRewardObject(res);
                 completedStageCount++;
                 lastStandbyReason = "COMPLETED";
+                recordGoalResult({
+                    operationId: task.operationId,
+                    stageId: task.stageId,
+                    groupName: task.groupName,
+                    goalMode: "runs",
+                    status: "achieved",
+                    completedRuns: roundNum > 0 ? roundNum : 1,
+                    plannedRuns: roundNum,
+                    reason: statusText
+                });
                 writeRuntimeMirror("running", task, Math.max(1, roundNum || 1), interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
                 logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="${sanitizeLogToken(statusText)}"`);
                 activeTriggers = applyActiveTriggers(activeTriggers);
@@ -1002,21 +1381,29 @@ async function runSchedulerEngine(env) {
             continue;
         }
 
-        // 分支 H：V9 一键领取历练点奖励
+        // 分支 H：V10 一键领取历练点奖励（A09 修复：严格区分 BetterGI 0.67.0 显式返回 false 与 0.66.0 void/undefined，绝不将失败当成功！）
         if (task.taskKind === "claim_daily") {
             logApi.info(`[HUD_SCHEDULER] STAGE ${curStageNum}/${totalStagesDisplay} GROUP="${sanitizeLogToken(task.groupName)}" LIMIT_MIN=0 ROUTES=1 OFFSET=0 NEXT="${sanitizeLogToken(nextHint)}" INTERRUPT=${task.isInterrupt ? 1 : 0}`);
             writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
             try {
+                let claimResult = undefined;
                 if (genshinApi && typeof genshinApi.claimEncounterPointsRewards === "function") {
-                    await genshinApi.claimEncounterPointsRewards();
+                    claimResult = await genshinApi.claimEncounterPointsRewards();
                 } else {
                     throw new Error("当前 BetterGI 版本暂不支持 claimEncounterPointsRewards 接口");
                 }
-                completedStageCount++;
-                lastStandbyReason = "COMPLETED";
-                writeRuntimeMirror("running", task, 1, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="历练点奖励已领取"`);
-                activeTriggers = applyActiveTriggers(activeTriggers);
+                if (claimResult === false) {
+                    lastStandbyReason = "FAILED";
+                    writeRuntimeMirror("running", task, 0, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="失败: 历练点奖励领取返回 false（可能未满足条件或未识别到可领奖励）"`);
+                    activeTriggers = applyActiveTriggers(activeTriggers);
+                } else {
+                    completedStageCount++;
+                    lastStandbyReason = "COMPLETED";
+                    writeRuntimeMirror("running", task, 1, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                    logApi.info(`[HUD_SCHEDULER] SOLO_DONE NAME="${sanitizeLogToken(task.groupName)}" STATUS="历练点奖励已领取"`);
+                    activeTriggers = applyActiveTriggers(activeTriggers);
+                }
             } catch (err) {
                 if (isCancelError(err)) {
                     persistInterruptedSession(task, 0, 0);
@@ -1048,14 +1435,30 @@ async function runSchedulerEngine(env) {
         }
 
         if (task.partyName && task.partyName.trim()) {
-            await switchPartySafe(task.partyName);
+            const partySwitched = await switchPartySafe(task.partyName, false);
+            if (!partySwitched && task.requirePartySwitch) {
+                lastStandbyReason = "FAILED";
+                recordGoalResult({
+                    operationId: task.operationId,
+                    stageId: task.stageId,
+                    groupName: task.groupName,
+                    itemName: task.targetItemName || task.groupName,
+                    goalMode: task.goalMode || "routes",
+                    status: "failed",
+                    goalCount: task.targetItemCount || 0,
+                    reason: "PARTY_SWITCH_FAILED"
+                });
+                writeRuntimeMirror("running", task, startIdx, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                logApi.warn(`[定时排班] 阶段【${task.groupName}】前置换队【${task.partyName}】失败，按硬前置约束已暂停执行该阶段。`);
+                continue;
+            }
         }
 
         const effLimitMin = resumedFromInterrupt && task.remainingMs > 0
             ? Math.max(1, Math.ceil(task.remainingMs / 60000))
             : task.durationMinutes;
         const stageStartMs = Date.now();
-        const deadlineMs = (resumedFromInterrupt && task.remainingMs > 0)
+        let deadlineMs = (resumedFromInterrupt && task.remainingMs > 0)
             ? (stageStartMs + task.remainingMs)
             : (task.durationMinutes > 0 ? (stageStartMs + task.durationMinutes * 60 * 1000) : 0);
 
@@ -1069,13 +1472,16 @@ async function runSchedulerEngine(env) {
         let consecutiveFastFailCount = 0;
         let firstUnfinishedFailIdx = -1;
 
-        // Bug-33 + V2-Bug-06 + V8 草神背包净增校准：
-        // 若设置了件数目标（targetItemCount > 0）或启用了草神扫码背包校准（bagSyncItemName），开跑前统一只采一次基准库存，绝不重复开两次背包！
+        // Bug-33 + V2-Bug-06 + V8 + V11 目标契约（区分 delta 再采 / stock 凑到 / unverified 未核实 / partial 部分完成）：
         let initialBagCount = -1;
+        let lastObservedBagCount = -1;
         let lastBagSyncedGain = 0;
         let succeededSinceLastBagSync = 0;
         const trackItemName = (task.targetItemName || task.groupName || "").trim();
-        const needTargetGoal = task.targetItemCount > 0 && Boolean(trackItemName);
+        const getGoalMode = () => (task.goalMode || "delta").toLowerCase();
+        const isNeedTargetGoal = () => task.targetItemCount > 0 && Boolean(trackItemName);
+        const goalMode = getGoalMode();
+        const needTargetGoal = isNeedTargetGoal();
         const bagSyncItem = (task.bagSyncItemName || (needTargetGoal ? trackItemName : "")).trim();
         const monitorItemName = needTargetGoal ? trackItemName : bagSyncItem;
         const needBagMonitor = (needTargetGoal || Boolean(bagSyncItem)) && Boolean(monitorItemName) && typeof createSoloTask === "function";
@@ -1085,8 +1491,27 @@ async function runSchedulerEngine(env) {
                 const initRes = await dispatcherApi.runTask(createSoloTask("CountInventoryItem", { itemNames: [monitorItemName] }));
                 if (initRes && typeof initRes[monitorItemName] === "number") {
                     initialBagCount = initRes[monitorItemName];
+                    lastObservedBagCount = initialBagCount;
                     if (bagSyncItem) {
                         logApi.info(`[HUD_SCHEDULER] BAG_BASELINE ITEM="${sanitizeLogToken(monitorItemName)}" COUNT=${initialBagCount}`);
+                    }
+                    if (needTargetGoal && goalMode === "stock" && initialBagCount >= task.targetItemCount) {
+                        targetGoalReached = true;
+                        finishedAllRoutes = false;
+                        logApi.info(`[HUD_SCHEDULER] TARGET_REACHED GROUP="${sanitizeLogToken(task.groupName)}" ITEM="${sanitizeLogToken(monitorItemName)}" GAINED=0 GOAL=${task.targetItemCount}`);
+                        recordGoalResult({
+                            operationId: task.operationId,
+                            stageId: task.stageId,
+                            groupName: task.groupName,
+                            itemName: monitorItemName,
+                            goalMode: "stock",
+                            status: "achieved",
+                            baselineCount: initialBagCount,
+                            finalCount: initialBagCount,
+                            gainedCount: 0,
+                            goalCount: task.targetItemCount,
+                            reason: "stock_already_met"
+                        });
                     }
                 }
                 activeTriggers = applyActiveTriggers(activeTriggers);
@@ -1099,7 +1524,7 @@ async function runSchedulerEngine(env) {
                 }
             }
             if (needTargetGoal && initialBagCount < 0) {
-                logApi.warn("[定时排班] 开跑前未能读取【{0}】基准库存，为防已有存量误判达标，本阶段不按件数提前收工。", monitorItemName);
+                logApi.warn("[定时排班] 开跑前未能读取【{0}】基准库存，为防已有存量误判达标，本阶段结束后将如实标为「数量未核实」。", monitorItemName);
             }
         }
 
@@ -1110,16 +1535,36 @@ async function runSchedulerEngine(env) {
                 activeTriggers = applyActiveTriggers(activeTriggers);
                 if (chk && typeof chk[monitorItemName] === "number") {
                     const curCount = chk[monitorItemName];
+                    lastObservedBagCount = curCount;
                     const gained = curCount - initialBagCount;
                     if (bagSyncItem && gained > lastBagSyncedGain) {
                         lastBagSyncedGain = gained;
                         logApi.info(`[HUD_SCHEDULER] BAG_SYNC ITEM="${sanitizeLogToken(monitorItemName)}" BEFORE=${initialBagCount} AFTER=${curCount} GAINED=${gained}`);
                     }
                     succeededSinceLastBagSync = 0;
-                    if (needTargetGoal && gained >= task.targetItemCount) {
+                    const activeGoalMode = getGoalMode();
+                    const met = isNeedTargetGoal() && (
+                        activeGoalMode === "stock"
+                            ? curCount >= task.targetItemCount
+                            : gained >= task.targetItemCount
+                    );
+                    if (met) {
                         targetGoalReached = true;
                         finishedAllRoutes = false;
                         logApi.info(`[HUD_SCHEDULER] TARGET_REACHED GROUP="${sanitizeLogToken(task.groupName)}" ITEM="${sanitizeLogToken(monitorItemName)}" GAINED=${gained} GOAL=${task.targetItemCount}`);
+                        recordGoalResult({
+                            operationId: task.operationId,
+                            stageId: task.stageId,
+                            groupName: task.groupName,
+                            itemName: monitorItemName,
+                            goalMode: activeGoalMode,
+                            status: "achieved",
+                            baselineCount: initialBagCount,
+                            finalCount: curCount,
+                            gainedCount: gained,
+                            goalCount: task.targetItemCount,
+                            reason: activeGoalMode === "stock" ? "stock_reached" : "delta_reached"
+                        });
                         return "reached";
                     }
                 }
@@ -1129,7 +1574,7 @@ async function runSchedulerEngine(env) {
             return "ok";
         }
 
-        for (let r = startIdx; r < task.routes.length; r++) {
+        for (let r = startIdx; !targetGoalReached && r < task.routes.length; r++) {
             if (deadlineMs > 0 && Date.now() >= deadlineMs) {
                 const usedMin = Math.round((Date.now() - stageStartMs) / 60000);
                 logApi.info(`[HUD_SCHEDULER] STAGE_TIMEUP GROUP="${sanitizeLogToken(task.groupName)}" DONE=${r} USED_MIN=${usedMin}`);
@@ -1138,73 +1583,58 @@ async function runSchedulerEngine(env) {
             }
 
             let breakForCommand = false;
+            let activeStageUpdated = false;
             for (const cmd of pullNewCommands()) {
-                lastCmdSeq = cmd.seq;
-                const t = String(cmd.type || "").toUpperCase();
-                if (t === "INTERRUPT" && cmd.stage) {
-                    const frozen = { ...task, remainingMs: deadlineMs > 0 ? Math.max(60000, deadlineMs - Date.now()) : 0, nextIdx: r };
-                    interruptStack.push(frozen);
-                    const fast = normalizeStage(cmd.stage, "插队任务");
-                    fast.isInterrupt = true;
-                    nextImmediateTask = fast;
-                    wasInterruptedOut = true;
+                const outcome = await handleSharedCommand("running", cmd, { task, deadlineMs, routeIdx: r });
+                if (outcome.cancelled) return;
+                if (outcome.wasInterruptedOut) wasInterruptedOut = true;
+                if (outcome.activeStageUpdated) activeStageUpdated = true;
+                if (outcome.breakLoop) {
                     finishedAllRoutes = false;
                     breakForCommand = true;
-                    logApi.info(`[HUD_SCHEDULER] INTERRUPT_PUSH NEW="${sanitizeLogToken(fast.groupName)}" SUSPENDED="${sanitizeLogToken(frozen.groupName)}" DEPTH=${interruptStack.length}`);
+                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
                     break;
-                } else if (t === "ENQUEUE" && Array.isArray(cmd.stages)) {
-                    for (const raw of cmd.stages) pendingQueue.push(normalizeStage(raw));
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                } else if (t === "REMOVE_QUEUE_AT") {
-                    const rmIdx = Number(cmd.index);
-                    if (rmIdx >= 0 && rmIdx < pendingQueue.length) pendingQueue.splice(rmIdx, 1);
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                } else if (t === "CLEAR_QUEUE") {
-                    pendingQueue.length = 0;
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                } else if (t === "SET_TRIGGERS" && Array.isArray(cmd.triggers)) {
-                    activeTriggers = applyActiveTriggers(cmd.triggers);
-                    logApi.info(`[HUD_SCHEDULER] TRIGGERS_UPDATED ACTIVE="${sanitizeLogToken(activeTriggers.join(","))}"`);
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                } else if (t === "SWITCH_PARTY" && cmd.partyName) {
-                    await switchPartySafe(String(cmd.partyName));
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
-                } else if (t === "RELOAD_PROGRESS") {
-                    progressMap = readJsonSafe("progress.json", {});
-                } else if (t === "LOGOUT_TO_GATE") {
-                    const loOk = await logoutToGateSafe();
-                    if (!loOk) {
-                        logApi.info("[HUD_SCHEDULER] GATE_LOGOUT_FAILED");
-                    } else {
-                        interruptStack.push({ ...task, remainingMs: deadlineMs > 0 ? Math.max(60000, deadlineMs - Date.now()) : 0, nextIdx: r });
-                        standbyOnComplete = true;
-                        if (!(await waitInGateStandbyLoop())) return;
-                        wasInterruptedOut = true;
-                        finishedAllRoutes = false;
-                        breakForCommand = true;
-                        break;
-                    }
-                } else if (t === "REPLACE_ALL" && Array.isArray(cmd.stages)) {
-                    if (typeof cmd.standbyOnComplete === "boolean") standbyOnComplete = cmd.standbyOnComplete;
-                    if (typeof cmd.resumeFromBreakpoint === "boolean") resumeEnabled = cmd.resumeFromBreakpoint;
-                    interruptStack.length = 0;
-                    pendingQueue.length = 0;
-                    for (const raw of cmd.stages) pendingQueue.push(normalizeStage(raw));
-                    finishedAllRoutes = false;
-                    breakForCommand = true;
-                    break;
-                } else if (t === "RESUME_STACK" || t === "SKIP_STAGE") {
-                    logApi.info(`[HUD_SCHEDULER] STAGE_SKIPPED GROUP="${sanitizeLogToken(task.groupName)}" DONE=${r}`);
-                    finishedAllRoutes = false;
-                    breakForCommand = true;
-                    break;
-                } else if (t === "SET_STANDBY") {
-                    standbyOnComplete = Boolean(cmd.standbyOnComplete);
-                    writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
                 }
+                writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
             }
 
             if (breakForCommand) break;
+
+            // P1 运行中热改当前阶段参数后：实时同步截止时间并复核是否已按新目标达标，若已达标立刻收工绝不多跑下一条路线！
+            if (activeStageUpdated) {
+                if (task.durationMinutes > 0) {
+                    deadlineMs = stageStartMs + task.durationMinutes * 60000;
+                } else {
+                    deadlineMs = 0;
+                }
+                if (isNeedTargetGoal() && initialBagCount >= 0 && lastObservedBagCount >= 0) {
+                    const activeGoalMode = getGoalMode();
+                    const curGained = lastObservedBagCount - initialBagCount;
+                    const metAfterUpdate = activeGoalMode === "stock"
+                        ? lastObservedBagCount >= task.targetItemCount
+                        : curGained >= task.targetItemCount;
+                    if (metAfterUpdate) {
+                        targetGoalReached = true;
+                        finishedAllRoutes = false;
+                        logApi.info(`[HUD_SCHEDULER] TARGET_REACHED GROUP="${sanitizeLogToken(task.groupName)}" ITEM="${sanitizeLogToken(monitorItemName)}" GAINED=${curGained} GOAL=${task.targetItemCount}`);
+                        recordGoalResult({
+                            operationId: task.operationId,
+                            stageId: task.stageId,
+                            groupName: task.groupName,
+                            itemName: monitorItemName,
+                            goalMode: activeGoalMode,
+                            status: "achieved",
+                            baselineCount: initialBagCount,
+                            finalCount: lastObservedBagCount,
+                            gainedCount: curGained,
+                            goalCount: task.targetItemCount,
+                            reason: "goal_reached_after_active_update"
+                        });
+                        writeRuntimeMirror("running", task, r, interruptStack, pendingQueue, standbyOnComplete, lastCmdSeq, activeTriggers);
+                        break;
+                    }
+                }
+            }
 
             const relPath = task.routes[r];
             logApi.info(`[HUD_SCHEDULER] ROUTE ${r + 1}/${task.routes.length} GROUP="${sanitizeLogToken(task.groupName)}"`);
@@ -1247,7 +1677,7 @@ async function runSchedulerEngine(env) {
 
                 // Bug-33 + V2-Bug-06 + V8：件数目标每条检查；草神扫码净增校准每 N 条检查一次（复用同一次开包）
                 const shouldSyncNow = initialBagCount >= 0 && (
-                    needTargetGoal ||
+                    isNeedTargetGoal() ||
                     (Boolean(bagSyncItem) && succeededSinceLastBagSync >= task.bagSyncInterval)
                 );
                 if (shouldSyncNow) {
@@ -1278,6 +1708,21 @@ async function runSchedulerEngine(env) {
         if (userCancelled) {
             const remMs = deadlineMs > 0 ? Math.max(60000, deadlineMs - Date.now()) : 0;
             const curProg = typeof progressMap[task.groupName] === "number" ? progressMap[task.groupName] : startIdx;
+            if (isNeedTargetGoal()) {
+                recordGoalResult({
+                    operationId: task.operationId,
+                    stageId: task.stageId,
+                    groupName: task.groupName,
+                    itemName: monitorItemName,
+                    goalMode: getGoalMode(),
+                    status: "cancelled",
+                    baselineCount: initialBagCount >= 0 ? initialBagCount : null,
+                    finalCount: lastObservedBagCount >= 0 ? lastObservedBagCount : null,
+                    gainedCount: (initialBagCount >= 0 && lastObservedBagCount >= 0) ? (lastObservedBagCount - initialBagCount) : null,
+                    goalCount: task.targetItemCount,
+                    reason: "USER_CANCELLED"
+                });
+            }
             persistInterruptedSession(task, curProg, remMs);
             writeRuntimeMirror("cancelled", task, curProg, interruptStack, pendingQueue, false, lastCmdSeq, activeTriggers);
             logApi.info(`[HUD_SCHEDULER] CANCELLED GROUP="${sanitizeLogToken(task.groupName)}"`);
@@ -1289,6 +1734,21 @@ async function runSchedulerEngine(env) {
                 progressMap[task.groupName] = firstUnfinishedFailIdx;
                 writeJsonSafe("progress.json", progressMap);
                 lastStandbyReason = "FAILED";
+                if (isNeedTargetGoal()) {
+                    recordGoalResult({
+                        operationId: task.operationId,
+                        stageId: task.stageId,
+                        groupName: task.groupName,
+                        itemName: monitorItemName,
+                        goalMode: getGoalMode(),
+                        status: (initialBagCount >= 0 && lastObservedBagCount >= 0) ? "partial" : "unverified",
+                        baselineCount: initialBagCount >= 0 ? initialBagCount : null,
+                        finalCount: lastObservedBagCount >= 0 ? lastObservedBagCount : null,
+                        gainedCount: (initialBagCount >= 0 && lastObservedBagCount >= 0) ? (lastObservedBagCount - initialBagCount) : null,
+                        goalCount: task.targetItemCount,
+                        reason: "ROUTE_FAILED"
+                    });
+                }
                 logApi.info(`[HUD_SCHEDULER] GROUP_INCOMPLETE GROUP="${sanitizeLogToken(task.groupName)}" FAILED_AT=${firstUnfinishedFailIdx}`);
             } else {
                 completedStageCount++;
@@ -1300,8 +1760,48 @@ async function runSchedulerEngine(env) {
                 } else if (finishedAllRoutes && (progressMap[task.groupName] || 0) >= task.routes.length) {
                     progressMap[task.groupName] = 0;
                     writeJsonSafe("progress.json", progressMap);
-                    lastStandbyReason = "COMPLETED";
+                    // 实验①③修复：保留正确的路线组完成标记（供 48h 冷却使用），但独立如实产出玩家目标结果（partial / unverified）！
                     logApi.info(`[HUD_SCHEDULER] GROUP_COMPLETED GROUP="${sanitizeLogToken(task.groupName)}"`);
+                    if (isNeedTargetGoal()) {
+                        const finalGoalMode = getGoalMode();
+                        if (initialBagCount < 0 || lastObservedBagCount < 0) {
+                            lastStandbyReason = "UNVERIFIED";
+                            recordGoalResult({
+                                operationId: task.operationId,
+                                stageId: task.stageId,
+                                groupName: task.groupName,
+                                itemName: monitorItemName,
+                                goalMode: finalGoalMode,
+                                status: "unverified",
+                                baselineCount: null,
+                                finalCount: null,
+                                gainedCount: null,
+                                goalCount: task.targetItemCount,
+                                reason: "INVENTORY_UNAVAILABLE"
+                            });
+                        } else {
+                            const finalGain = lastObservedBagCount - initialBagCount;
+                            const metAtEnd = finalGoalMode === "stock"
+                                ? lastObservedBagCount >= task.targetItemCount
+                                : finalGain >= task.targetItemCount;
+                            lastStandbyReason = metAtEnd ? "COMPLETED" : "PARTIAL";
+                            recordGoalResult({
+                                operationId: task.operationId,
+                                stageId: task.stageId,
+                                groupName: task.groupName,
+                                itemName: monitorItemName,
+                                goalMode: finalGoalMode,
+                                status: metAtEnd ? "achieved" : "partial",
+                                baselineCount: initialBagCount,
+                                finalCount: lastObservedBagCount,
+                                gainedCount: finalGain,
+                                goalCount: task.targetItemCount,
+                                reason: metAtEnd ? "goal_met_at_route_end" : "routes_exhausted_short_of_goal"
+                            });
+                        }
+                    } else {
+                        lastStandbyReason = "COMPLETED";
+                    }
                 }
             }
         }

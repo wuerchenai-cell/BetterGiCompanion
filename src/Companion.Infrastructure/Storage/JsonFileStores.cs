@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Threading;
 using Companion.Core.Accounts;
 using Companion.Core.Contracts;
 using Companion.Core.Diagnostics;
@@ -12,7 +13,7 @@ using Companion.Core.Diagnostics;
 namespace Companion.Infrastructure.Storage;
 
 /// <summary>
-/// 原子写盘助手：先写临时文件再替换目标，杜绝断电/崩溃写半截损坏用户 JSON 配置文件！
+/// 原子写盘助手：同卷临时文件写入 + 有限重试原子替换，禁止降级为非原子覆盖写入。
 /// </summary>
 public static class AtomicFileStore
 {
@@ -27,28 +28,80 @@ public static class AtomicFileStore
         string? dir = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
         string tmp = targetPath + $".tmp_{Environment.ProcessId}_{Guid.NewGuid():N}";
-        File.WriteAllText(tmp, content, new UTF8Encoding(false));
+
         try
         {
-            if (File.Exists(targetPath))
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var sw = new StreamWriter(fs, new UTF8Encoding(false)))
             {
-                File.Replace(tmp, targetPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
+                sw.Write(content);
+                sw.Flush();
+                fs.Flush(flushToDisk: true);
             }
-            else
+
+            Exception? lastEx = null;
+            int[] backoffMs = { 20, 40, 80, 120, 160 };
+            for (int attempt = 0; attempt <= backoffMs.Length; attempt++)
             {
-                File.Move(tmp, targetPath);
+                try
+                {
+                    if (File.Exists(targetPath))
+                    {
+                        File.Replace(tmp, targetPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
+                    }
+                    else
+                    {
+                        File.Move(tmp, targetPath);
+                    }
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    lastEx = ex;
+                    if (attempt < backoffMs.Length)
+                    {
+                        Thread.Sleep(backoffMs[attempt]);
+                    }
+                }
             }
+
+            throw new IOException($"原子替换文件失败（已重试 {backoffMs.Length} 次）：{Path.GetFileName(targetPath)}", lastEx);
         }
-        catch
+        finally
         {
-            File.Copy(tmp, targetPath, overwrite: true);
-            try { File.Delete(tmp); } catch { }
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { }
+            }
         }
+    }
+
+    public static string? ReadAllTextSharedWithRetry(string path, int maxRetries = 3)
+    {
+        if (!File.Exists(path)) return null;
+        for (int i = 0; i <= maxRetries; i++)
+        {
+            try
+            {
+                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sr = new StreamReader(fs, Encoding.UTF8);
+                return sr.ReadToEnd();
+            }
+            catch (IOException) when (i < maxRetries)
+            {
+                Thread.Sleep(25 * (i + 1));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        return null;
     }
 }
 
 /// <summary>
-/// 插件自身结构化审计日志器：按天轮转写入 logs/companion-YYYYMMDD.jsonl，并向主控台诊断页实时推送事件流
+/// 插件自身结构化审计日志器：按天轮转写入 logs/companion-YYYYMMDD.jsonl，落盘前统一脱敏 UID、密钥与绝对路径。
 /// </summary>
 public sealed class StructuredAuditLogger : IAuditLogger
 {
@@ -69,7 +122,9 @@ public sealed class StructuredAuditLogger : IAuditLogger
 
     public void Log(AuditLevel level, string category, string message, string traceId = "", Dictionary<string, string>? fields = null)
     {
-        var ev = new AuditEvent(DateTime.Now, level, category, message, traceId, fields);
+        string safeMessage = PrivacySanitizer.SanitizeForDiagnostics(message);
+        var safeFields = PrivacySanitizer.SanitizeFields(fields);
+        var ev = new AuditEvent(DateTime.Now, level, category, safeMessage, traceId, safeFields);
         lock (_lock)
         {
             _ring.AddLast(ev);
@@ -107,56 +162,134 @@ public sealed class StructuredAuditLogger : IAuditLogger
 }
 
 /// <summary>
-/// 100% 兼容旧版 hud_settings.json 的设置持久化存储
+/// 100% 兼容旧版 hud_settings.json 的设置持久化存储（AiApiKey 落盘自动受 Windows DPAPI 当前用户加密保护）
 /// </summary>
 public sealed class JsonSettingsStore : ISettingsStore
 {
     private readonly string _filePath;
+    private readonly ISecretProtector _protector;
+    private readonly IAuditLogger? _logger;
     public string DataDirectory { get; }
     public CompanionSettings Current { get; }
 
-    public JsonSettingsStore(string dataDirectory)
+    public JsonSettingsStore(string dataDirectory, ISecretProtector? protector = null, IAuditLogger? logger = null)
     {
         DataDirectory = dataDirectory;
         _filePath = Path.Combine(dataDirectory, "hud_settings.json");
-        Current = LoadInternal();
+        _protector = protector ?? WindowsDpapiProtector.Instance;
+        _logger = logger;
+        Current = LoadInternal(out bool needsMigrationSave);
+        if (needsMigrationSave)
+        {
+            var migRes = TrySave();
+            if (migRes.Ok)
+            {
+                _logger?.Info("Settings", "已将旧版明文 AI API 密钥安全迁移为 Windows DPAPI 加密存储");
+            }
+            else
+            {
+                _logger?.Warn("Settings", $"旧版 AI API 密钥加密迁移写盘失败：{migRes.Message}");
+            }
+        }
     }
 
-    private CompanionSettings LoadInternal()
+    private CompanionSettings LoadInternal(out bool needsMigrationSave)
     {
+        needsMigrationSave = false;
         try
         {
             if (File.Exists(_filePath))
             {
-                var loaded = JsonSerializer.Deserialize<CompanionSettings>(File.ReadAllText(_filePath, Encoding.UTF8));
+                string raw = AtomicFileStore.ReadAllTextSharedWithRetry(_filePath) ?? File.ReadAllText(_filePath, Encoding.UTF8);
+                var loaded = JsonSerializer.Deserialize<CompanionSettings>(raw);
                 if (loaded != null)
                 {
                     loaded.AccountAliases ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     loaded.AccountPreferences ??= new Dictionary<string, AccountFarmPreference>(StringComparer.OrdinalIgnoreCase);
-                    // 自动将旧版本默认占位仓库地址迁移到正式开源仓库，确保老用户升级后也能正常收到新版本提醒
+                    if (string.IsNullOrWhiteSpace(loaded.DefaultServerRegion)) loaded.DefaultServerRegion = "CN";
+                    loaded.AiHistoryMaxMessages = Math.Clamp(loaded.AiHistoryMaxMessages, 0, 10);
+
+                    // 自动将旧版本默认占位仓库地址迁移到正式开源仓库
                     if (string.IsNullOrWhiteSpace(loaded.UpdateRepoOwnerAndName) ||
                         string.Equals(loaded.UpdateRepoOwnerAndName.Trim(), "BetterGiCompanion/BetterGiCompanion", StringComparison.OrdinalIgnoreCase))
                     {
                         loaded.UpdateRepoOwnerAndName = Companion.Infrastructure.Updates.GitHubReleaseUpdateService.DefaultRepo;
                     }
+
+                    // 解密 AiApiKey（兼容旧明文并做加密往返自校验后触发升级迁移）
+                    if (!string.IsNullOrWhiteSpace(loaded.AiApiKey))
+                    {
+                        if (_protector.TryUnprotectString(loaded.AiApiKey, out string plainKey, out bool wasLegacy))
+                        {
+                            loaded.AiApiKey = plainKey;
+                            if (wasLegacy)
+                            {
+                                string probeCipher = _protector.ProtectString(plainKey);
+                                if (_protector.TryUnprotectString(probeCipher, out string verified, out _) &&
+                                    string.Equals(verified, plainKey, StringComparison.Ordinal))
+                                {
+                                    needsMigrationSave = true;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            _logger?.Warn("Settings", "检测到已加密的 AI API 密钥无法由当前 Windows 用户解密，已清空内存中密钥，请重新填写保存");
+                            loaded.AiApiKey = string.Empty;
+                        }
+                    }
+
                     return loaded;
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.Warn("Settings", $"读取设置文件失败，将使用默认配置：{ex.Message}");
         }
         return new CompanionSettings();
     }
 
-    public void Save()
+    public OperationResult TrySave()
     {
         try
         {
-            AtomicFileStore.WriteAllTextAtomic(_filePath, JsonSerializer.Serialize(Current, AtomicFileStore.PrettyJson));
+            string plainKey = Current.AiApiKey ?? string.Empty;
+            string serialized = JsonSerializer.Serialize(Current, AtomicFileStore.PrettyJson);
+            if (!string.IsNullOrWhiteSpace(plainKey))
+            {
+                string protectedKey = _protector.ProtectString(plainKey);
+                if (!_protector.TryUnprotectString(protectedKey, out string check, out _) ||
+                    !string.Equals(check, plainKey, StringComparison.Ordinal))
+                {
+                    return OperationResult.Fail("AI API 密钥 DPAPI 加密自校验失败，已中止写入以防损坏配置", "SETTINGS_DPAPI_ERR");
+                }
+
+                // 仅替换落盘副本中的 AiApiKey 字段，绝不污染内存中的明文
+                var clone = JsonSerializer.Deserialize<CompanionSettings>(serialized);
+                if (clone != null)
+                {
+                    clone.AiApiKey = protectedKey;
+                    serialized = JsonSerializer.Serialize(clone, AtomicFileStore.PrettyJson);
+                }
+            }
+
+            AtomicFileStore.WriteAllTextAtomic(_filePath, serialized);
+            return OperationResult.Success("设置已安全保存");
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.Error("Settings", $"保存设置文件失败：{ex.Message}");
+            return OperationResult.Fail($"保存设置失败：{ex.Message}", "SETTINGS_SAVE_ERR");
+        }
+    }
+
+    public void Save()
+    {
+        var res = TrySave();
+        if (!res.Ok)
+        {
+            _logger?.Error("Settings", res.Message);
         }
     }
 }

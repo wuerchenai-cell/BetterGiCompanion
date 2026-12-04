@@ -17,9 +17,31 @@
                 <TextBlock Text="{Binding Diagnostics.FeedbackMessage}" Foreground="#DBEAFE" FontSize="12" TextWrapping="Wrap" />
             </Border>
             <Border Visibility="{Binding Settings.HasFeedback, Converter={StaticResource BoolToVis}}"
-                    Background="#182722" BorderBrush="#295240" BorderThickness="1"
-                    CornerRadius="7" Padding="12,8" Margin="0,0,0,10">
-                <TextBlock Text="{Binding Settings.FeedbackMessage}" Foreground="#D1FAE5" FontSize="12" TextWrapping="Wrap" />
+                    CornerRadius="7" Padding="12,8" Margin="0,0,0,10" BorderThickness="1">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="#182722" />
+                        <Setter Property="BorderBrush" Value="#295240" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Settings.IsFeedbackWarning}" Value="True">
+                                <Setter Property="Background" Value="#2D1B1E" />
+                                <Setter Property="BorderBrush" Value="#991B1B" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <TextBlock Text="{Binding Settings.FeedbackMessage}" FontSize="12" TextWrapping="Wrap">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="#D1FAE5" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding Settings.IsFeedbackWarning}" Value="True">
+                                    <Setter Property="Foreground" Value="#FECACA" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
             </Border>
 
             <!-- 1. 环境状态检测 -->
@@ -70,8 +92,8 @@
                 <StackPanel>
                     <TextBlock Text="常规设置" Style="{StaticResource StudioSectionTitleText}" />
 
-                    <TextBlock Text="BetterGI 安装目录" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,5" />
-                    <Grid Margin="0,0,0,14">
+                    <TextBlock Text="BetterGI 安装目录（必须包含 BetterGI.exe）" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,5" />
+                    <Grid Margin="0,0,0,8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="8" />
@@ -79,7 +101,8 @@
                             <ColumnDefinition Width="8" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ui:TextBox Grid.Column="0" Text="{Binding Settings.BgiRootPath, UpdateSourceTrigger=PropertyChanged}" />
+                        <ui:TextBox Grid.Column="0" PlaceholderText="请选择或粘贴包含 BetterGI.exe 的文件夹路径"
+                                    Text="{Binding Settings.BgiRootPath, UpdateSourceTrigger=PropertyChanged}" />
                         <ui:Button Grid.Column="2" Appearance="Secondary" Padding="11,6" Command="{Binding Settings.BrowseBgiRootCommand}">
                             <TextBlock Text="浏览..." FontSize="12" />
                         </ui:Button>
@@ -87,6 +110,46 @@
                             <TextBlock Text="自动定位" FontSize="12" />
                         </ui:Button>
                     </Grid>
+
+                    <!-- 实时目录校验结果 + 未安装官方下载入口（证据 1） -->
+                    <Border CornerRadius="6" Padding="10,7" Margin="0,0,0,14" BorderThickness="1">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="#2A181B" />
+                                <Setter Property="BorderBrush" Value="#7F1D1D" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Settings.IsBgiRootValid}" Value="True">
+                                        <Setter Property="Background" Value="#14261E" />
+                                        <Setter Property="BorderBrush" Value="#22543D" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                                <ui:Button Appearance="Secondary" Padding="9,4" Margin="0,0,6,0"
+                                           Command="{Binding Settings.OpenBetterGiDownloadPageCommand}">
+                                    <TextBlock Text="还没安装 · 下载 BetterGI" FontSize="11" />
+                                </ui:Button>
+                                <ui:Button Appearance="Secondary" Padding="9,4"
+                                           Command="{Binding Settings.OpenBetterGiQuickStartCommand}">
+                                    <TextBlock Text="快速上手" FontSize="11" />
+                                </ui:Button>
+                            </StackPanel>
+                            <TextBlock Text="{Binding Settings.BgiRootValidationMessage}" FontSize="11.5" TextWrapping="Wrap" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#FCA5A5" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Settings.IsBgiRootValid}" Value="True">
+                                                <Setter Property="Foreground" Value="#A7F3D0" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </DockPanel>
+                    </Border>
 
                     <TextBlock Text="浮窗与运行选项" Foreground="#9AA3B2" FontSize="11.5" Margin="0,0,0,8" />
                     <WrapPanel Margin="0,0,0,12">

@@ -164,25 +164,29 @@ public static class BetterGiEnvironmentService
         {
             Directory.CreateDirectory(exportDir);
             string filePath = Path.Combine(exportDir, $"BetterGI_Companion_Diag_{DateTime.Now:yyyyMMdd_HHmmss}.md");
+            string ver = Companion.Core.Diagnostics.AppMetadata.DisplayVersion;
             var sb = new StringBuilder();
-            sb.AppendLine($"# BetterGI Companion V2.0 脱敏诊断报告 ({DateTime.Now:yyyy-MM-dd HH:mm:ss})");
+            sb.AppendLine($"# BetterGI Companion {ver} 脱敏诊断报告 ({DateTime.Now:yyyy-MM-dd HH:mm:ss})");
             sb.AppendLine();
             sb.AppendLine("## 1. 运行状态快照");
             sb.AppendLine($"- 状态机阶段：`{state.Phase}` ({state.PhaseDisplayName})");
             sb.AppendLine($"- BetterGI 运行：{state.IsBgiProcessRunning} | 原神运行：{state.IsGenshinProcessRunning} | 分身会话：{state.IsChildSession} (SID={state.ChildSessionId})");
-            sb.AppendLine($"- 当前账号：{state.CurrentAccount.DisplayLabel} ({state.CurrentAccount.MaskedUid})");
-            sb.AppendLine($"- 当前任务：{state.GroupName} ({state.CompletedTasks}/{state.TotalTasks}) | 战斗方案：{state.ActiveCombatStrategyName}");
+            sb.AppendLine($"- 当前账号：{PrivacySanitizer.SanitizeForDiagnostics(state.CurrentAccount.DisplayLabel)} ({state.CurrentAccount.MaskedUid})");
+            sb.AppendLine($"- 当前任务：{PrivacySanitizer.SanitizeForDiagnostics(state.GroupName)} ({state.CompletedTasks}/{state.TotalTasks}) | 战斗方案：{PrivacySanitizer.SanitizeForDiagnostics(state.ActiveCombatStrategyName)}");
             sb.AppendLine();
-            sb.AppendLine("## 2. 系统健康体检");
+            sb.AppendLine("## 2. 系统健康体检（已自动脱敏）");
             foreach (var hc in healthChecks)
             {
-                sb.AppendLine($"- [{(hc.IsHealthy ? "OK" : hc.Severity)}] **{hc.Title}**：{hc.Detail} {(string.IsNullOrWhiteSpace(hc.Recommendation) ? "" : "→ " + hc.Recommendation)}");
+                string detail = PrivacySanitizer.SanitizeForDiagnostics(hc.Detail);
+                string rec = string.IsNullOrWhiteSpace(hc.Recommendation) ? "" : " → " + PrivacySanitizer.SanitizeForDiagnostics(hc.Recommendation);
+                sb.AppendLine($"- [{(hc.IsHealthy ? "OK" : hc.Severity)}] **{hc.Title}**：{detail}{rec}");
             }
             sb.AppendLine();
             sb.AppendLine("## 3. 最近结构化审计事件（已自动脱敏）");
             foreach (var ev in auditEvents.Take(80))
             {
-                sb.AppendLine($"- `{ev.TimeText}` [{ev.LevelTag}] [{ev.Category}] {(string.IsNullOrEmpty(ev.TraceId) ? "" : $"({ev.TraceId}) ")}{SanitizeUserPath(ev.Message)}");
+                string safeMsg = PrivacySanitizer.SanitizeForDiagnostics(ev.Message);
+                sb.AppendLine($"- `{ev.TimeText}` [{ev.LevelTag}] [{ev.Category}] {(string.IsNullOrEmpty(ev.TraceId) ? "" : $"({ev.TraceId}) ")}{safeMsg}");
             }
             AtomicFileStore.WriteAllTextAtomic(filePath, sb.ToString());
             return OperationResult<string>.Success(filePath, $"已导出脱敏诊断报告：{filePath}");
@@ -194,16 +198,8 @@ public static class BetterGiEnvironmentService
     }
 
     /// <summary>
-    /// 导出脱敏日志前自动替换当前 Windows 用户名目录为 %USERPROFILE%，保护开源用户隐私不外泄
+    /// 导出脱敏日志前自动替换用户目录、非用户盘符路径、UID 与密钥标识，保护开源用户隐私不外泄
     /// </summary>
-    public static string SanitizeUserPath(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        if (!string.IsNullOrWhiteSpace(userProfile))
-        {
-            text = text.Replace(userProfile, "%USERPROFILE%", StringComparison.OrdinalIgnoreCase);
-        }
-        return text;
-    }
+    public static string SanitizeUserPath(string? text) =>
+        PrivacySanitizer.SanitizeForDiagnostics(text);
 }

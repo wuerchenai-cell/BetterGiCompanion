@@ -54,15 +54,19 @@ public static class GenshinKnowledgeGraph
         new("仲夏庭园", "圣遗物", "蒙德", new[] { "如雷", "雷本", "如雷的盛怒" }),
         new("孤云凌霄之处", "圣遗物", "璃月", new[] { "磐岩", "逆飞", "老岩本" }),
 
-        // ==================== 天赋培养秘境（含周日提示） ====================
-        new("蕴火的幽墟", "天赋", "纳塔", new[] { "纳塔天赋", "角逐", "焚曜", "纷争", "火神天赋", "纳塔天赋本" }),
+        // ==================== 天赋培养秘境（含周日提示，涵盖蒙德至至冬） ====================
+        new("荒坠的圣迹", "天赋", "至冬", new[] { "至冬天赋", "慈爱", "坚忍", "荣光", "至冬天赋本" }),
+        new("无光的深都", "天赋", "挪德卡莱", new[] { "挪德卡莱天赋", "月光", "乐园", "浪迹", "挪德卡莱天赋本" }),
+        new("蕴火的幽墟", "天赋", "纳塔", new[] { "纳塔天赋", "角逐", "焚燔", "焚曜", "纷争", "火神天赋", "纳塔天赋本" }),
         new("苍白的遗荣", "天赋", "枫丹", new[] { "枫丹天赋", "公平", "正义", "秩序", "枫丹天赋本", "水神天赋", "龙王天赋" }),
         new("昏识塔", "天赋", "须弥", new[] { "须弥天赋", "诤言", "巧思", "笃行", "须弥天赋本", "草神天赋" }),
-        new("堇色之庭", "天赋", "稻妻", new[] { "稻妻天赋", "浮世", "风雅", "天光", "稻妻天赋本" }),
+        new("菫色之庭", "天赋", "稻妻", new[] { "堇色之庭", "稻妻天赋", "浮世", "风雅", "天光", "稻妻天赋本" }),
         new("太山府", "天赋", "璃月", new[] { "璃月天赋", "繁荣", "勤劳", "黄金", "璃月天赋本" }),
         new("忘却之峡", "天赋", "蒙德", new[] { "蒙德天赋", "自由", "抗争", "诗文", "蒙德天赋本" }),
 
-        // ==================== 武器突破秘境 ====================
+        // ==================== 武器突破秘境（涵盖蒙德至至冬） ====================
+        new("妄念的创痕", "武器", "至冬", new[] { "至冬武器", "至冬武器本", "苍星军势", "藏窖灵浆", "凛雪帝皇" }),
+        new("失落的月庭", "武器", "挪德卡莱", new[] { "挪德卡莱武器", "挪德卡莱武器本", "奇巧秘器", "长夜燧火", "终北遗嗣" }),
         new("深古瞭望所", "武器", "纳塔", new[] { "纳塔武器", "纳塔武器本", "贡祭炽心", "谵妄圣主", "神合秘烟" }),
         new("深潮的余响", "武器", "枫丹", new[] { "枫丹武器", "枫丹武器本", "悠古弦音", "纯圣露滴", "无垢之海" }),
         new("有顶塔", "武器", "须弥", new[] { "须弥武器", "须弥武器本", "谧林涓露", "绿洲花园", "烈日威权" }),
@@ -72,20 +76,22 @@ public static class GenshinKnowledgeGraph
     };
 
     /// <summary>
-    /// 细粒度天赋书名到开放星期与秘境名的映射（用于智能判断今天开不开本！）
+    /// 细粒度天赋书名到开放星期与秘境名的映射（蒙德→至冬全覆盖，修正「焚燔」「菫色之庭」字形）
     /// </summary>
     public static IReadOnlyList<(string MaterialBook, string DomainName, DayOfWeek[] OpenDays, int SundayIndex)> BookSchedules { get; } = new[]
     {
         ("自由", "忘却之峡", MonThuSun, 1), ("抗争", "忘却之峡", TueFriSun, 2), ("诗文", "忘却之峡", WedSatSun, 3),
         ("繁荣", "太山府", MonThuSun, 1), ("勤劳", "太山府", TueFriSun, 2), ("黄金", "太山府", WedSatSun, 3),
-        ("浮世", "堇色之庭", MonThuSun, 1), ("风雅", "堇色之庭", TueFriSun, 2), ("天光", "堇色之庭", WedSatSun, 3),
+        ("浮世", "菫色之庭", MonThuSun, 1), ("风雅", "菫色之庭", TueFriSun, 2), ("天光", "菫色之庭", WedSatSun, 3),
         ("诤言", "昏识塔", MonThuSun, 1), ("巧思", "昏识塔", TueFriSun, 2), ("笃行", "昏识塔", WedSatSun, 3),
         ("公平", "苍白的遗荣", MonThuSun, 1), ("正义", "苍白的遗荣", TueFriSun, 2), ("秩序", "苍白的遗荣", WedSatSun, 3),
-        ("角逐", "蕴火的幽墟", MonThuSun, 1), ("焚曜", "蕴火的幽墟", TueFriSun, 2), ("纷争", "蕴火的幽墟", WedSatSun, 3)
+        ("角逐", "蕴火的幽墟", MonThuSun, 1), ("焚燔", "蕴火的幽墟", TueFriSun, 2), ("纷争", "蕴火的幽墟", WedSatSun, 3),
+        ("月光", "无光的深都", MonThuSun, 1), ("乐园", "无光的深都", TueFriSun, 2), ("浪迹", "无光的深都", WedSatSun, 3),
+        ("慈爱", "荒坠的圣迹", MonThuSun, 1), ("坚忍", "荒坠的圣迹", TueFriSun, 2), ("荣光", "荒坠的圣迹", WedSatSun, 3)
     };
 
     /// <summary>
-    /// 细粒度 18 种武器突破秘境材料的开放星期与秘境名映射（蒙德→纳塔全覆盖，含周日自选序号！）
+    /// 细粒度 24 种武器突破秘境材料的开放星期与秘境名映射（蒙德→至冬全覆盖，含周日自选序号！）
     /// </summary>
     public static IReadOnlyList<(string MaterialBook, string DomainName, DayOfWeek[] OpenDays, int SundayIndex)> WeaponBookSchedules { get; } = new[]
     {
@@ -94,7 +100,9 @@ public static class GenshinKnowledgeGraph
         ("远海夷地", "砂流之庭", MonThuSun, 1), ("鸣神御灵", "砂流之庭", TueFriSun, 2), ("今昔剧画", "砂流之庭", WedSatSun, 3),
         ("谧林涓露", "有顶塔", MonThuSun, 1), ("绿洲花园", "有顶塔", TueFriSun, 2), ("烈日威权", "有顶塔", WedSatSun, 3),
         ("悠古弦音", "深潮的余响", MonThuSun, 1), ("纯圣露滴", "深潮的余响", TueFriSun, 2), ("无垢之海", "深潮的余响", WedSatSun, 3),
-        ("贡祭炽心", "深古瞭望所", MonThuSun, 1), ("谵妄圣主", "深古瞭望所", TueFriSun, 2), ("神合秘烟", "深古瞭望所", WedSatSun, 3)
+        ("贡祭炽心", "深古瞭望所", MonThuSun, 1), ("谵妄圣主", "深古瞭望所", TueFriSun, 2), ("神合秘烟", "深古瞭望所", WedSatSun, 3),
+        ("奇巧秘器", "失落的月庭", MonThuSun, 1), ("长夜燧火", "失落的月庭", TueFriSun, 2), ("终北遗嗣", "失落的月庭", WedSatSun, 3),
+        ("苍星军势", "妄念的创痕", MonThuSun, 1), ("藏窖灵浆", "妄念的创痕", TueFriSun, 2), ("凛雪帝皇", "妄念的创痕", WedSatSun, 3)
     };
 
     public static IReadOnlyList<BossCatalogEntry> Bosses { get; } = new List<BossCatalogEntry>
@@ -137,28 +145,63 @@ public static class GenshinKnowledgeGraph
     };
 
     /// <summary>
-    /// 解析秘境名称（支持正式名、圣遗物俗称、天赋书名、模糊语音纠错），并自动附带今日星期开放状态校验！
+    /// D02 修复：按游戏区服从 UTC 精确计算服务器游戏日（凌晨 4 点换日，脱离本机 Windows 时区）。
+    /// CN / Asia / SAR = UTC+8；Europe = UTC+1；America = UTC-5。
     /// </summary>
-    public static (DomainCatalogEntry? Entry, int SundayIndex, bool IsOpenToday, string ScheduleNote) ResolveDomain(string? query, DateTime? nowOverride = null)
+    public static DateTime ComputeServerGameDay(string? serverRegion = "CN", DateTime? nowOverride = null)
+    {
+        if (nowOverride.HasValue)
+        {
+            if (nowOverride.Value.Kind == DateTimeKind.Utc)
+            {
+                return nowOverride.Value.Add(GetServerUtcOffset(serverRegion)).AddHours(-4);
+            }
+            return nowOverride.Value.AddHours(-4);
+        }
+        return DateTime.UtcNow.Add(GetServerUtcOffset(serverRegion)).AddHours(-4);
+    }
+
+    public static TimeSpan GetServerUtcOffset(string? serverRegion)
+    {
+        string r = (serverRegion ?? "CN").Trim().ToUpperInvariant();
+        return r switch
+        {
+            "AMERICA" or "NA" or "US" or "美服" => TimeSpan.FromHours(-5),
+            "EUROPE" or "EU" or "欧服" => TimeSpan.FromHours(1),
+            _ => TimeSpan.FromHours(8) // CN / Asia / SAR / 亚服 / 国服 / 港澳台服
+        };
+    }
+
+    /// <summary>
+    /// 解析秘境名称（支持正式名、圣遗物俗称、天赋书名、模糊语音纠错），并基于区服时区与限时全开状态校验今日是否开放！
+    /// </summary>
+    public static (DomainCatalogEntry? Entry, int SundayIndex, bool IsOpenToday, string ScheduleNote) ResolveDomain(
+        string? query,
+        DateTime? nowOverride = null,
+        string? serverRegion = "CN",
+        bool isAllDomainsOpenEvent = false)
     {
         if (string.IsNullOrWhiteSpace(query)) return (null, 0, true, string.Empty);
-        string q = query.Trim();
-        // 原神服务器以凌晨 4 点为换日界线
-        DateTime gameDay = (nowOverride ?? DateTime.Now).AddHours(-4);
+        // 兼容常见字形输入（焚曜/焚播 -> 焚燔；堇色之庭 -> 菫色之庭）
+        string q = query.Trim().Replace("焚曜", "焚燔").Replace("焚播", "焚燔").Replace("堇色之庭", "菫色之庭");
+        DateTime gameDay = ComputeServerGameDay(serverRegion, nowOverride);
         DayOfWeek dow = gameDay.DayOfWeek;
 
-        // 1. 先查细粒度武器突破材料与天赋书名（精确判断今日是否开放 + 周日自选序号！）
+        // 1. 先查细粒度武器突破材料与天赋书名（精确判断今日是否开放 + 周日/全开自选序号！）
         foreach (var b in WeaponBookSchedules.Concat(BookSchedules))
         {
             if (q.Contains(b.MaterialBook, StringComparison.OrdinalIgnoreCase))
             {
                 var dom = Domains.FirstOrDefault(d => d.DomainName == b.DomainName);
-                bool open = b.OpenDays.Contains(dow);
+                bool open = isAllDomainsOpenEvent || b.OpenDays.Contains(dow);
+                bool needExplicitIdx = dow == DayOfWeek.Sunday || isAllDomainsOpenEvent;
                 string daysText = FormatOpenDays(b.OpenDays);
-                string note = open
-                    ? (dow == DayOfWeek.Sunday ? $"今日周日全开（已自动指定「{b.MaterialBook}」序号 {b.SundayIndex}）" : $"今日开放「{b.MaterialBook}」")
-                    : $"注意：「{b.MaterialBook}」仅在{daysText}开放，当前（{FormatDay(dow)}）暂未开放！";
-                return (dom, dow == DayOfWeek.Sunday ? b.SundayIndex : 0, open, note);
+                string note = isAllDomainsOpenEvent
+                    ? $"活动限时全开期间（已指定「{b.MaterialBook}」序号 {b.SundayIndex}）"
+                    : (open
+                        ? (dow == DayOfWeek.Sunday ? $"今日周日全开（已自动指定「{b.MaterialBook}」序号 {b.SundayIndex}）" : $"今日开放「{b.MaterialBook}」")
+                        : $"注意：「{b.MaterialBook}」常规仅在{daysText}开放，当前服务器日（{FormatDay(dow)}）暂未开放！");
+                return (dom, needExplicitIdx ? b.SundayIndex : 0, open, note);
             }
         }
 
@@ -236,13 +279,14 @@ public static class GenshinKnowledgeGraph
         return new LeyLineSpec(type, disp, country);
     }
 
-    public static string GetTodayOpenSummary(DateTime? nowOverride = null)
+    public static string GetTodayOpenSummary(DateTime? nowOverride = null, string? serverRegion = "CN", bool isAllDomainsOpenEvent = false)
     {
-        DateTime gameDay = (nowOverride ?? DateTime.Now).AddHours(-4);
+        DateTime gameDay = ComputeServerGameDay(serverRegion, nowOverride);
         DayOfWeek dow = gameDay.DayOfWeek;
-        var openBooks = BookSchedules.Where(b => b.OpenDays.Contains(dow)).Select(b => b.MaterialBook).Distinct().ToList();
-        var openWeapons = WeaponBookSchedules.Where(b => b.OpenDays.Contains(dow)).Select(b => b.MaterialBook).Distinct().ToList();
-        return $"{FormatDay(dow)}开放天赋书：{string.Join("、", openBooks)}\n{FormatDay(dow)}开放武器材料：{string.Join("、", openWeapons)}";
+        var openBooks = (isAllDomainsOpenEvent ? BookSchedules : BookSchedules.Where(b => b.OpenDays.Contains(dow))).Select(b => b.MaterialBook).Distinct().ToList();
+        var openWeapons = (isAllDomainsOpenEvent ? WeaponBookSchedules : WeaponBookSchedules.Where(b => b.OpenDays.Contains(dow))).Select(b => b.MaterialBook).Distinct().ToList();
+        string header = isAllDomainsOpenEvent ? $"{FormatDay(dow)}（限时全开）" : FormatDay(dow);
+        return $"{header}开放天赋书：{string.Join("、", openBooks)}\n{header}开放武器材料：{string.Join("、", openWeapons)}";
     }
 
     private static string FormatOpenDays(DayOfWeek[] days) => string.Join("/", days.Select(FormatDay));

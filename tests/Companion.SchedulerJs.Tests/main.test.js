@@ -89,7 +89,7 @@ async function runAllTests() {
     let passed = 0;
 
     // 1. 引擎版本与纯辅助函数校验
-    assert.strictEqual(engine.ENGINE_VERSION, 9, "ENGINE_VERSION 必须为 9");
+    assert.strictEqual(engine.ENGINE_VERSION, 11, "ENGINE_VERSION 必须为 11");
     assert.strictEqual(engine.isCancelError(new Error("TaskCanceledException")), true);
     assert.strictEqual(engine.isCancelError(new Error("等待原神窗口获取焦点超时")), false);
     assert.strictEqual(engine.isCancelError(new Error("nonstop network warning")), false, "Bug-30: 普通 stop 字样不应误判为 F10 取消");
@@ -603,9 +603,9 @@ async function runAllTests() {
         console.log("  [PASS] 15. 换队首尾标点清洗与 OCR 容错正则自动重试成功");
     }
 
-    // 16. V9 全能力引擎：参数化秘境(防烧脆弱树脂+掉落回执) / 地脉花(好感队) / 首领BOSS / 领取历练点 + 低版本优雅降级
+    // 16. V11 全能力引擎：参数化秘境(防烧脆弱树脂+掉落回执) / 地脉花(好感队) / 首领BOSS / 领取历练点 + 显式允许才降级
     {
-        assert.strictEqual(engine.ENGINE_VERSION, 9, "引擎版本必须为 V9");
+        assert.strictEqual(engine.ENGINE_VERSION, 11, "引擎版本必须为 V11");
         let capturedDomainParam = null;
         let capturedLeyParam = null;
         let capturedBossParam = null;
@@ -645,21 +645,566 @@ async function runAllTests() {
         assert.ok(mockV9.logs.some(l => l.includes('[HUD_SCHEDULER] TASK_REWARDS KIND="domain"') && l.includes('"黑曜秘典之羽":2')), "必须输出秘境掉落回执");
         assert.ok(mockV9.logs.some(l => l.includes('[HUD_SCHEDULER] TASK_REWARDS KIND="boss"') && l.includes('"未能达成超越之水":3')), "必须输出首领掉落回执");
 
-        // 低版本 BetterGI 无 createAutoDomainParam 时必须优雅降级至 SoloTask("AutoDomain") 不崩溃！
+        // 低版本 BetterGI 无 createAutoDomainParam 时，仅当显式开启 allowGenericDomainFallback=true 才降级至通用 AutoDomain！
         let fallbackSolo = "";
         const mockLegacy = createMockHost({
             "schedule.json": JSON.stringify({
                 resumeFromBreakpoint: false,
                 standbyOnComplete: false,
-                stages: [{ groupName: "虹灵的净土", taskKind: "auto_domain", domainName: "虹灵的净土", roundCount: 2 }]
+                stages: [{ groupName: "虹灵的净土", taskKind: "auto_domain", domainName: "虹灵的净土", roundCount: 2, allowGenericDomainFallback: true }]
             })
         }, {
             onSoloTask: (t) => { fallbackSolo = t.name; return { ok: true }; }
         });
         await engine.runSchedulerEngine(mockLegacy.host);
-        assert.strictEqual(fallbackSolo, "AutoDomain", "低版本 BGI 必须优雅降级至原生 AutoDomain");
+        assert.strictEqual(fallbackSolo, "AutoDomain", "显式允许回退时，低版本 BGI 可降级至原生 AutoDomain");
         passed++;
-        console.log("  [PASS] 16. V9 参数化秘境/地脉/首领/历练点 + 脆弱树脂红线 + 掉落回执 + 低版本优雅降级全通过");
+        console.log("  [PASS] 16. V11 参数化秘境/地脉/首领/历练点 + 脆弱树脂红线 + 掉落回执 + 显式降级全通过");
+    }
+
+    // 17. A03 回归：多阶段 INTERRUPT（如插队养武器/角色 2 个阶段）必须完整保序执行后再恢复原任务断点！
+    {
+        let injectedInterrupt = false;
+        const mockMultiInt = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    { stageId: "st_orig", groupName: "原任务A", taskKind: "pathing", routes: ["a1.json", "a2.json"] }
+                ]
+            })
+        }, {
+            onRoute: (filePath, fsMem) => {
+                if (!injectedInterrupt && filePath.endsWith("a1.json")) {
+                    injectedInterrupt = true;
+                    fsMem["command_queue.json"] = JSON.stringify({
+                        queueGeneration: "gen_int_17",
+                        latestSeq: 1,
+                        commands: [{
+                            seq: 1,
+                            type: "INTERRUPT",
+                            stages: [
+                                { stageId: "st_int_1", groupName: "插队阶段1", taskKind: "pathing", routes: ["i1.json"] },
+                                { stageId: "st_int_2", groupName: "插队阶段2", taskKind: "pathing", routes: ["i2.json"] }
+                            ]
+                        }]
+                    });
+                }
+            }
+        });
+        await engine.runSchedulerEngine(mockMultiInt.host);
+        assert.deepStrictEqual(
+            mockMultiInt.executedRoutes,
+            ["a1.json", "i1.json", "i2.json", "a2.json"],
+            "多阶段插队必须完整保序执行 i1 -> i2 后再恢复原任务 a2，绝不可丢弃第 2 阶段！"
+        );
+        passed++;
+        console.log("  [PASS] 17. A03 多阶段 INTERRUPT 保序执行并完整恢复原任务断点");
+    }
+
+    // 18. A07 回归：REMOVE_QUEUE_AT 优先按稳定 stageId 删除；当 stageId 已出队不存在时绝不退回旧索引误删下一项！
+    {
+        let sentRemoves = false;
+        const mockRemove = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    { stageId: "st_0", groupName: "当前项", taskKind: "pathing", routes: ["r0.json"] },
+                    { stageId: "st_keep", groupName: "保留项", taskKind: "pathing", routes: ["r_keep.json"] },
+                    { stageId: "st_del", groupName: "待删项", taskKind: "pathing", routes: ["r_del.json"] }
+                ]
+            })
+        }, {
+            onRoute: (filePath, fsMem) => {
+                if (!sentRemoves && filePath.endsWith("r0.json")) {
+                    sentRemoves = true;
+                    fsMem["command_queue.json"] = JSON.stringify({
+                        queueGeneration: "gen_rm_18",
+                        latestSeq: 2,
+                        commands: [
+                            // 故意把 index 指向 0（保留项），但 stageId 指向 st_del -> 必须按 stageId 精准删 st_del，保留 st_keep！
+                            { seq: 1, type: "REMOVE_QUEUE_AT", index: 0, stageId: "st_del" },
+                            // 再次删除一个已不存在的 stageId，且 index=0 -> 必须拒绝且绝不可退回 index=0 误删 st_keep！
+                            { seq: 2, type: "REMOVE_QUEUE_AT", index: 0, stageId: "st_ghost_already_started" }
+                        ]
+                    });
+                }
+            }
+        });
+        await engine.runSchedulerEngine(mockRemove.host);
+        assert.deepStrictEqual(
+            mockRemove.executedRoutes,
+            ["r0.json", "r_keep.json"],
+            "按 stageId 精准删除后，陈旧 stageId 绝不可按旧 index 误删保留项！"
+        );
+        const rt18 = JSON.parse(mockRemove.fsMem["runtime_state.json"]);
+        const ack1 = (rt18.recentCommandAcks || []).find(a => a.seq === 1);
+        const ack2 = (rt18.recentCommandAcks || []).find(a => a.seq === 2);
+        assert.strictEqual(ack1?.status, "applied", "命中 stageId 的删除应写入 applied ACK");
+        assert.strictEqual(ack2?.status, "noop", "不存在 stageId 的删除应写入 noop ACK 且绝不误删");
+        passed++;
+        console.log("  [PASS] 18. A07 按稳定 stageId 精准删排队且过时 stageId 绝不误删 + ACK 回执");
+    }
+
+    // 19. A11 回归：gate_standby 状态下统一处理队列命令（CLEAR_QUEUE 生效，不支持的 SWITCH_PARTY 写入 rejected ACK）
+    {
+        let ticks = 0;
+        const mockGate = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: true,
+                startupAction: { type: "LOGOUT_TO_GATE" },
+                stages: [
+                    { stageId: "st_g1", groupName: "定时项1", taskKind: "pathing", routes: ["g1.json"] },
+                    { stageId: "st_g2", groupName: "定时项2", taskKind: "pathing", routes: ["g2.json"] }
+                ]
+            })
+        }, {
+            onSleep: (fsMem) => {
+                ticks++;
+                if (ticks === 6) {
+                    fsMem["command_queue.json"] = JSON.stringify({
+                        queueGeneration: "gen_gate_19",
+                        latestSeq: 2,
+                        commands: [
+                            { seq: 1, type: "CLEAR_QUEUE" },
+                            { seq: 2, type: "SWITCH_PARTY", partyName: "钟离队" }
+                        ]
+                    });
+                } else if (ticks >= 12) {
+                    throw new Error("OperationCanceledException");
+                }
+            }
+        });
+        mockGate.host.verifyStillInWorldFn = async () => false;
+        await engine.runSchedulerEngine(mockGate.host);
+        const rt19 = JSON.parse(mockGate.fsMem["runtime_state.json"]);
+        assert.strictEqual((rt19.queuedGroups || []).length, 0, "gate_standby 下 CLEAR_QUEUE 必须真实清空后续排队");
+        assert.ok((rt19.recentCommandAcks || []).some(a => a.seq === 1 && a.status === "applied"), "CLEAR_QUEUE 应写入 applied ACK");
+        assert.ok((rt19.recentCommandAcks || []).some(a => a.seq === 2 && a.status === "rejected"), "gate_standby 下 SWITCH_PARTY 必须写入 rejected ACK");
+        passed++;
+        console.log("  [PASS] 19. A11 gate_standby 三态统一命令处理与 applied/rejected ACK 闭环");
+    }
+
+    // 20. A09 回归：BetterGI 0.67.0 claimEncounterPointsRewards() 返回 false 时绝不可误判为成功！
+    {
+        const mockClaimFail = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{ stageId: "st_cd", groupName: "领取历练点奖励", taskKind: "claim_daily" }]
+            })
+        });
+        mockClaimFail.host.genshinApi.claimEncounterPointsRewards = async () => false;
+        await engine.runSchedulerEngine(mockClaimFail.host);
+        assert.ok(
+            mockClaimFail.logs.some(l => l.includes('SOLO_DONE') && l.includes('失败')),
+            "claimEncounterPointsRewards 返回 false 时必须输出失败状态"
+        );
+        assert.ok(
+            !mockClaimFail.logs.some(l => l.includes('历练点奖励已领取')),
+            "claimEncounterPointsRewards 返回 false 时绝不可输出假成功！"
+        );
+        passed++;
+        console.log("  [PASS] 20. A09 BetterGI 0.67.0 历练点返回 false 严判失败不报假完成");
+    }
+
+    // 21. A05 回归：computePlanSignature 纳入完整路线列表、周日序号、脆弱树脂开关与账号归属
+    {
+        const base = {
+            ownerAccountKey: "uid:100000001",
+            stages: [{
+                taskKind: "pathing",
+                groupName: "测试",
+                routes: ["a.json", "b.json", "c.json"],
+                sundaySelectedValue: "1",
+                allowFragileResin: false
+            }]
+        };
+        const midRouteChanged = JSON.parse(JSON.stringify(base));
+        midRouteChanged.stages[0].routes[1] = "b_changed.json";
+
+        const sundayChanged = JSON.parse(JSON.stringify(base));
+        sundayChanged.stages[0].sundaySelectedValue = "2";
+
+        const accountChanged = JSON.parse(JSON.stringify(base));
+        accountChanged.ownerAccountKey = "uid:200000002";
+
+        const sigBase = engine.computePlanSignature(base.stages, base.ownerAccountKey);
+        assert.ok(sigBase.length === 16, "计划签名应为 16 位十六进制哈希");
+        assert.notStrictEqual(sigBase, engine.computePlanSignature(midRouteChanged.stages, midRouteChanged.ownerAccountKey), "中间路线变化时计划签名必须变化");
+        assert.notStrictEqual(sigBase, engine.computePlanSignature(sundayChanged.stages, sundayChanged.ownerAccountKey), "周日序号变化时计划签名必须变化");
+        assert.notStrictEqual(sigBase, engine.computePlanSignature(accountChanged.stages, accountChanged.ownerAccountKey), "账号归属变化时计划签名必须变化");
+        passed++;
+        console.log("  [PASS] 21. A05 computePlanSignature 覆盖全路线、周日序号与账号归属");
+    }
+
+    // 22. 实验① 验收：目标「再采 5 个」跑完全部路线只净增 2 个 -> 必须产出 partial(2/5)，绝不误报目标达成！
+    {
+        let invReads = 0;
+        const mockPartial = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{
+                    operationId: "op_exp1",
+                    stageId: "st_exp1",
+                    groupName: "植绒草",
+                    taskKind: "pathing",
+                    targetItemName: "植绒草",
+                    targetItemCount: 5,
+                    goalMode: "delta",
+                    routes: ["p1.json", "p2.json"]
+                }]
+            })
+        }, {
+            onSoloTask: (t) => {
+                if (t.name === "CountInventoryItem") {
+                    invReads++;
+                    return invReads === 1 ? { "植绒草": 10 } : { "植绒草": 12 }; // 净增 2 < 5
+                }
+                return { ok: true };
+            }
+        });
+        await engine.runSchedulerEngine(mockPartial.host);
+        const rt22 = JSON.parse(mockPartial.fsMem["runtime_state.json"]);
+        const gr22 = (rt22.recentGoalResults || []).find(g => g.operationId === "op_exp1");
+        assert.ok(gr22, "必须写入 recentGoalResults");
+        assert.strictEqual(gr22.status, "partial", "路线跑完仅净增 2/5 时必须标记为 partial");
+        assert.strictEqual(gr22.baselineCount, 10);
+        assert.strictEqual(gr22.finalCount, 12);
+        assert.strictEqual(gr22.gainedCount, 2);
+        assert.strictEqual(gr22.goalCount, 5);
+        assert.strictEqual(gr22.reason, "routes_exhausted_short_of_goal");
+        passed++;
+        console.log("  [PASS] 22. 实验① 路线跑完仅净增 2/5 -> 准确判定 partial 并保留还差 3 个证据");
+    }
+
+    // 23. 实验② 验收：目标「再采 5 个」实际净增 5 个 -> achieved + 提前停；以及「背包凑到 15 个(stock)」达标判定
+    {
+        let invReads = 0;
+        const mockAchieved = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    {
+                        operationId: "op_exp2_delta",
+                        stageId: "st_exp2_delta",
+                        groupName: "慕风蘑菇",
+                        taskKind: "pathing",
+                        targetItemName: "慕风蘑菇",
+                        targetItemCount: 5,
+                        goalMode: "delta",
+                        routes: ["m1.json", "m2.json", "m3.json"]
+                    },
+                    {
+                        operationId: "op_exp2_stock",
+                        stageId: "st_exp2_stock",
+                        groupName: "风车菊",
+                        taskKind: "pathing",
+                        targetItemName: "风车菊",
+                        targetItemCount: 15,
+                        goalMode: "stock",
+                        routes: ["w1.json", "w2.json"]
+                    }
+                ]
+            })
+        }, {
+            onSoloTask: (t) => {
+                if (t.name === "CountInventoryItem") {
+                    invReads++;
+                    const item = (t.args && t.args.itemNames && t.args.itemNames[0]) || "";
+                    if (item === "慕风蘑菇") return invReads === 1 ? { "慕风蘑菇": 10 } : { "慕风蘑菇": 15 };
+                    if (item === "风车菊") return invReads <= 3 ? { "风车菊": 13 } : { "风车菊": 15 };
+                }
+                return { ok: true };
+            }
+        });
+        await engine.runSchedulerEngine(mockAchieved.host);
+        const rt23 = JSON.parse(mockAchieved.fsMem["runtime_state.json"]);
+        const grDelta = (rt23.recentGoalResults || []).find(g => g.operationId === "op_exp2_delta");
+        const grStock = (rt23.recentGoalResults || []).find(g => g.operationId === "op_exp2_stock");
+        assert.strictEqual(grDelta?.status, "achieved");
+        assert.strictEqual(grDelta?.gainedCount, 5);
+        assert.strictEqual(grStock?.status, "achieved");
+        assert.strictEqual(grStock?.finalCount, 15);
+        passed++;
+        console.log("  [PASS] 23. 实验② delta(再采 5 个) 与 stock(背包凑到 15 个) 双模式准确判定 achieved");
+    }
+
+    // 24. 实验③ 验收：目标「再采 5 个」但背包读取返回空对象 {} -> 必须判定 unverified，绝不伪造完成！
+    {
+        const mockUnverified = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{
+                    operationId: "op_exp3",
+                    stageId: "st_exp3",
+                    groupName: "石珀",
+                    taskKind: "pathing",
+                    targetItemName: "石珀",
+                    targetItemCount: 5,
+                    goalMode: "delta",
+                    routes: ["c1.json"]
+                }]
+            })
+        }, {
+            onSoloTask: (t) => t.name === "CountInventoryItem" ? {} : { ok: true }
+        });
+        await engine.runSchedulerEngine(mockUnverified.host);
+        const rt24 = JSON.parse(mockUnverified.fsMem["runtime_state.json"]);
+        const gr24 = (rt24.recentGoalResults || []).find(g => g.operationId === "op_exp3");
+        assert.strictEqual(gr24?.status, "unverified", "背包返回空对象时必须标为 unverified");
+        assert.strictEqual(gr24?.reason, "INVENTORY_UNAVAILABLE");
+        passed++;
+        console.log("  [PASS] 24. 实验③ 背包读取失败返回空对象 -> 准确标为 unverified（绝不误判完成）");
+    }
+
+    // 25. 实验④ 验收：指定秘境 4 次且宿主缺少 createAutoDomainParam -> 默认严守树脂红线拦截，0 次调用通用 AutoDomain！
+    {
+        let soloDomainCalls = 0;
+        const mockDomainGuard = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{
+                    operationId: "op_exp4",
+                    stageId: "st_exp4",
+                    groupName: "塞西莉亚苗圃",
+                    taskKind: "auto_domain",
+                    domainName: "塞西莉亚苗圃",
+                    roundCount: 4,
+                    requireExactDomain: true,
+                    allowGenericDomainFallback: false
+                }]
+            })
+        }, {
+            onSoloTask: (t) => { if (t.name === "AutoDomain") soloDomainCalls++; return { ok: true }; }
+        });
+        await engine.runSchedulerEngine(mockDomainGuard.host);
+        assert.strictEqual(soloDomainCalls, 0, "缺少指定秘境参数接口时绝不可擅自回退通用 AutoDomain 烧错树脂！");
+        const rt25 = JSON.parse(mockDomainGuard.fsMem["runtime_state.json"]);
+        const gr25 = (rt25.recentGoalResults || []).find(g => g.operationId === "op_exp4");
+        assert.strictEqual(gr25?.status, "failed");
+        assert.strictEqual(gr25?.reason, "HOST_LACKS_PARAM_DOMAIN");
+        passed++;
+        console.log("  [PASS] 25. 实验④ 宿主缺指定秘境接口 -> 零消耗树脂保护拦截并写入 HOST_LACKS_PARAM_DOMAIN");
+    }
+
+    // 26. 实验⑤ + 实机 Bug #5 验收：换队失败时命令 ACK 必须写 failed，且启动换队失败绝不输出 STANDBY REASON="PARTY_SWITCHED"！
+    {
+        let ticks26 = 0;
+        const mockSwFail = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: true,
+                startupAction: { type: "SWITCH_PARTY", partyName: "不存在的队", operationId: "op_start_fail" },
+                stages: []
+            })
+        }, {
+            onSwitchParty: () => false,
+            onSleep: (fsMem) => {
+                ticks26++;
+                if (ticks26 === 2) {
+                    fsMem["command_queue.json"] = JSON.stringify({
+                        queueGeneration: "gen_exp5",
+                        latestSeq: 1,
+                        commands: [{ seq: 1, type: "SWITCH_PARTY", partyName: "错队名", operationId: "op_hot_fail" }]
+                    });
+                } else if (ticks26 >= 6) {
+                    throw new Error("OperationCanceledException");
+                }
+            }
+        });
+        await engine.runSchedulerEngine(mockSwFail.host);
+        assert.ok(mockSwFail.logs.some(l => l.includes('STANDBY') && l.includes('REASON="PARTY_SWITCH_FAILED"')), "启动换队失败必须写 PARTY_SWITCH_FAILED");
+        assert.ok(!mockSwFail.logs.some(l => l.includes('STANDBY') && l.includes('REASON="PARTY_SWITCHED"')), "启动换队失败绝不可写假成功 PARTY_SWITCHED");
+        const rt26 = JSON.parse(mockSwFail.fsMem["runtime_state.json"]);
+        const ack26 = (rt26.recentCommandAcks || []).find(a => a.seq === 1);
+        assert.strictEqual(ack26?.status, "failed", "热换队失败时 recentCommandAcks 必须严格写 status=failed，绝不能写 applied！");
+        passed++;
+        console.log("  [PASS] 26. 实验⑤ + 实机 Bug #5 换队失败真实写 failed ACK 与 PARTY_SWITCH_FAILED");
+    }
+
+    // 27. 实机 Bug #3 验收：同批次积压多条 SWITCH_PARTY 自动去重合并 + 运行中热换队先传七天神像安全点再切队！
+    {
+        let injectedMultiSw = false;
+        let statueTpCount = 0;
+        const mockBurstSw = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [{ stageId: "st_burst", groupName: "丘丘人", taskKind: "pathing", routes: ["h1.json", "h2.json"] }]
+            })
+        }, {
+            onRoute: (rel, fsMem) => {
+                if (!injectedMultiSw && rel.endsWith("h1.json")) {
+                    injectedMultiSw = true;
+                    fsMem["command_queue.json"] = JSON.stringify({
+                        queueGeneration: "gen_burst",
+                        latestSeq: 3,
+                        commands: [
+                            { seq: 1, type: "SWITCH_PARTY", partyName: "永动队", operationId: "op_sw1" },
+                            { seq: 2, type: "SWITCH_PARTY", partyName: "永冻队", operationId: "op_sw2" },
+                            { seq: 3, type: "SWITCH_PARTY", partyName: "永冻队", operationId: "op_sw3" }
+                        ]
+                    });
+                }
+            }
+        });
+        mockBurstSw.host.genshinApi.tpToStatueOfTheSeven = async () => { statueTpCount++; return true; };
+        await engine.runSchedulerEngine(mockBurstSw.host);
+        assert.deepStrictEqual(mockBurstSw.switchedParties, ["永冻队"], "积压的 3 条换队必须合并去重，仅执行最后一条！");
+        assert.ok(statueTpCount >= 1, "运行中热换队必须先传送七天神像安全点再切队！");
+        const rt27 = JSON.parse(mockBurstSw.fsMem["runtime_state.json"]);
+        const ack1 = (rt27.recentCommandAcks || []).find(a => a.seq === 1);
+        const ack2 = (rt27.recentCommandAcks || []).find(a => a.seq === 2);
+        const ack3 = (rt27.recentCommandAcks || []).find(a => a.seq === 3);
+        assert.strictEqual(ack1?.status, "superseded");
+        assert.strictEqual(ack2?.status, "superseded");
+        assert.strictEqual(ack3?.status, "applied");
+        passed++;
+        console.log("  [PASS] 27. 实机 Bug #3 积压换队合并去重(superseded) + 运行中热换队先传七天神像安全点");
+    }
+
+    // 28. P1 中途改单（待运行队列项）：按 stageId 原地把第 2 项从 5 个改为 2 个，第 1 项保持 5 个不变，不存在的 stageId 写 noop ACK！
+    {
+        let injectedModQ = false;
+        let invCounts = { "慕风蘑菇": 10, "风车菊": 20 };
+        const mockModQueued = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    {
+                        operationId: "op_modq",
+                        stageId: "st_q1",
+                        groupName: "慕风蘑菇",
+                        taskKind: "pathing",
+                        targetItemName: "慕风蘑菇",
+                        targetItemCount: 5,
+                        goalMode: "delta",
+                        routes: ["m1.json", "m2.json"]
+                    },
+                    {
+                        operationId: "op_modq",
+                        stageId: "st_q2",
+                        groupName: "风车菊",
+                        taskKind: "pathing",
+                        targetItemName: "风车菊",
+                        targetItemCount: 5,
+                        goalMode: "delta",
+                        routes: ["w1.json", "w2.json", "w3.json"]
+                    }
+                ]
+            })
+        }, {
+            onRoute: (rel, fsMem) => {
+                if (rel.endsWith("m1.json")) {
+                    invCounts["慕风蘑菇"] += 3;
+                    if (!injectedModQ) {
+                        injectedModQ = true;
+                        fsMem["command_queue.json"] = JSON.stringify({
+                            queueGeneration: "gen_modq",
+                            latestSeq: 2,
+                            commands: [
+                                { seq: 1, type: "UPDATE_QUEUED_STAGE", stageId: "st_q2", targetItemCount: 2, goalMode: "delta", operationId: "op_modq" },
+                                { seq: 2, type: "UPDATE_QUEUED_STAGE", stageId: "st_missing", targetItemCount: 1, operationId: "op_modq" }
+                            ]
+                        });
+                    }
+                } else if (rel.endsWith("m2.json")) {
+                    invCounts["慕风蘑菇"] += 2;
+                } else if (rel.endsWith("w1.json")) {
+                    invCounts["风车菊"] += 2;
+                } else if (rel.endsWith("w2.json")) {
+                    invCounts["风车菊"] += 2;
+                }
+            },
+            onSoloTask: (t) => {
+                if (t.name === "CountInventoryItem") {
+                    const item = (t.args && t.args.itemNames && t.args.itemNames[0]) || "";
+                    return { [item]: invCounts[item] };
+                }
+                return { ok: true };
+            }
+        });
+        await engine.runSchedulerEngine(mockModQueued.host);
+        const rt28 = JSON.parse(mockModQueued.fsMem["runtime_state.json"]);
+        const gr1 = (rt28.recentGoalResults || []).find(g => g.stageId === "st_q1");
+        const gr2 = (rt28.recentGoalResults || []).find(g => g.stageId === "st_q2");
+        const ackMod = (rt28.recentCommandAcks || []).find(a => a.seq === 1);
+        const ackNoop = (rt28.recentCommandAcks || []).find(a => a.seq === 2);
+        assert.strictEqual(ackMod?.status, "applied", "修改待运行第 2 项必须 applied");
+        assert.strictEqual(ackNoop?.status, "noop", "不存在的 stageId 必须返回 noop");
+        assert.strictEqual(gr1?.goalCount, 5, "第 1 项原目标 5 绝不能被改动");
+        assert.strictEqual(gr1?.status, "achieved");
+        assert.strictEqual(gr2?.goalCount, 2, "第 2 项必须按修改后的目标 2 结算");
+        assert.strictEqual(gr2?.status, "achieved");
+        assert.strictEqual(gr2?.gainedCount, 2);
+        // 第 2 项在 w1 采到 2 个后就应达标收工，绝不该继续跑 w2/w3！
+        assert.ok(!mockModQueued.executedRoutes.some(r => r.endsWith("w2.json")), "修改为 2 个后应提前达标停止，不再跑后续路线");
+        passed++;
+        console.log("  [PASS] 28. P1 UPDATE_QUEUED_STAGE 精准改待运行第 2 项(5->2)，第 1 项不变且提前收工");
+    }
+
+    // 29. P1 中途改单（运行中热改当前项）：第 1 项执行途中收到 UPDATE_ACTIVE_STAGE 把目标从 5 改为 2，当前阶段立即按 2 达标收工！
+    {
+        let injectedModA = false;
+        let flowerInv = 10;
+        const mockModActive = createMockHost({
+            "schedule.json": JSON.stringify({
+                resumeFromBreakpoint: false,
+                standbyOnComplete: false,
+                stages: [
+                    {
+                        operationId: "op_moda",
+                        stageId: "st_a1",
+                        groupName: "风车菊",
+                        taskKind: "pathing",
+                        targetItemName: "风车菊",
+                        targetItemCount: 5,
+                        goalMode: "delta",
+                        routes: ["a1.json", "a2.json", "a3.json"]
+                    }
+                ]
+            })
+        }, {
+            onRoute: (rel, fsMem) => {
+                if (rel.endsWith("a1.json")) {
+                    flowerInv += 2;
+                    if (!injectedModA) {
+                        injectedModA = true;
+                        fsMem["command_queue.json"] = JSON.stringify({
+                            queueGeneration: "gen_moda",
+                            latestSeq: 1,
+                            commands: [
+                                { seq: 1, type: "UPDATE_ACTIVE_STAGE", stageId: "st_a1", targetItemCount: 2, goalMode: "delta", operationId: "op_moda" }
+                            ]
+                        });
+                    }
+                } else if (rel.endsWith("a2.json")) {
+                    flowerInv += 2;
+                }
+            },
+            onSoloTask: (t) => {
+                if (t.name === "CountInventoryItem") return { "风车菊": flowerInv };
+                return { ok: true };
+            }
+        });
+        await engine.runSchedulerEngine(mockModActive.host);
+        const rt29 = JSON.parse(mockModActive.fsMem["runtime_state.json"]);
+        const grA = (rt29.recentGoalResults || []).find(g => g.stageId === "st_a1");
+        const ackA = (rt29.recentCommandAcks || []).find(a => a.seq === 1);
+        assert.strictEqual(ackA?.status, "applied", "运行中热改当前阶段必须写 applied ACK");
+        assert.strictEqual(grA?.goalCount, 2, "当前运行阶段目标必须实时更新为 2");
+        assert.strictEqual(grA?.status, "achieved");
+        assert.ok(!mockModActive.executedRoutes.some(r => r.endsWith("a2.json")), "运行中改为 2 个且已净增 2 个后，必须立刻收工不再跑 a2");
+        passed++;
+        console.log("  [PASS] 29. P1 UPDATE_ACTIVE_STAGE 运行中热改当前阶段(5->2) 实时达标收工");
     }
 
     console.log(`\n🎉 Node.js 调度引擎测试全部通过：${passed}/${passed} PASS`);

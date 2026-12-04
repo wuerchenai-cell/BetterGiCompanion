@@ -107,6 +107,8 @@ public sealed class ApplicationIntegrationTests : IDisposable
         public bool GenshinRunning { get; set; } = true;
         public bool ChildSession { get; set; }
         public bool SimulateCloseGameFailure { get; set; }
+        public bool SimulateCancelHang { get; set; }
+        public Action? OnCancelSucceeded { get; set; }
         public int FailFirstTriggerCount { get; set; }
         public List<string> RecordedCalls { get; } = new();
         public bool LastCancelSawPausedState { get; private set; }
@@ -129,6 +131,10 @@ public sealed class ApplicationIntegrationTests : IDisposable
         {
             LastCancelSawPausedState = currentState.NeedsPauseDeadlockBreak;
             RecordedCalls.Add(currentState.NeedsPauseDeadlockBreak ? "CANCEL_PAUSE_BREAK" : "CANCEL_NORMAL");
+            if (!SimulateCancelHang)
+            {
+                OnCancelSucceeded?.Invoke();
+            }
             return Task.FromResult(OperationResult.Success(currentState.NeedsPauseDeadlockBreak ? "已破暂停死锁停止" : "已停止"));
         }
 
@@ -143,7 +149,9 @@ public sealed class ApplicationIntegrationTests : IDisposable
             // 写一个最新心跳文件模拟调度器成功拉起
             string jsDir = Path.Combine(bgiRoot, "User", "JsScript", "HudTimeScheduler");
             Directory.CreateDirectory(jsDir);
-            File.WriteAllText(Path.Combine(jsDir, "runtime_state.json"), """{"mode":"running","engineVersion":8}""");
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            File.WriteAllText(Path.Combine(jsDir, "runtime_state.json"),
+                $"{{\"mode\":\"running\",\"engineVersion\":10,\"updatedAtUtcMs\":{nowMs},\"engineRunId\":\"fake_run_{nowMs}\"}}");
             return Task.FromResult(OperationResult<string>.Success("模拟UIA直启", "ok"));
         }
 
@@ -227,6 +235,15 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var source = new BetterGiSessionSource(logReader, ledger);
         var orchestrator = new CommandOrchestrator(driver, bridge, catalog, vault, cooldowns, settings, logger);
         var monitor = new SessionMonitorService(source, driver, orchestrator, catalog, vault, cooldowns, settings, logger, () => _bgiRoot);
+        driver.OnCancelSucceeded = () =>
+        {
+            string logPath = BgiLogStreamReader.GetTodayLogPath(_bgiRoot);
+            if (File.Exists(logPath))
+            {
+                File.AppendAllText(logPath, $"\n[{DateTime.Now:HH:mm:ss.fff}] [INF] 配置组 \"遗迹守卫\" 执行结束\n", Encoding.UTF8);
+                monitor.PollOnce();
+            }
+        };
         return (monitor, orchestrator, driver, cooldowns, catalog, bridge, vault);
     }
 
@@ -428,7 +445,13 @@ public sealed class ApplicationIntegrationTests : IDisposable
         Assert.True(vault.FindProfile("自己")!.HasValidCredential);
         Assert.Equal("朋友", vault.FindProfile("朋友")!.Alias);
         Assert.True(vault.FindProfile("朋友")!.HasValidCredential);
-        Assert.Equal("MTIzNDU2Nzg5MDEyMzQ1Ng==", vault.FindProfile("朋友")!.AdlBase64);
+        // E01 验证：旧版明文 Base64 存档加载后必须已升级为 Windows DPAPI 密文，且解密后能 100% 无损还原原字节！
+        string migratedAdl = vault.FindProfile("朋友")!.AdlBase64;
+        Assert.StartsWith(WindowsDpapiProtector.CipherPrefix, migratedAdl);
+        Assert.True(WindowsDpapiProtector.Instance.TryUnprotectBytes(migratedAdl, out byte[] restoredAdl, out _));
+        Assert.Equal("1234567890123456", Encoding.ASCII.GetString(restoredAdl));
+        string rawDiskVault = File.ReadAllText(Path.Combine(_dataDir, "hud_account_vault.json"), Encoding.UTF8);
+        Assert.DoesNotContain("MTIzNDU2Nzg5MDEyMzQ1Ng==", rawDiskVault);
         // 触发改备注写盘后，确认朋友号的 RegistryBase64Values 凭证绝不被丢弃！
         vault.UpdateAlias("自己", "自己", settings.Current.AccountAliases);
         var reloadedVault = new AccountVaultStore(_dataDir, logger);
@@ -453,7 +476,7 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var snap = monitor.PollOnce();
 
         var checks = diag.RunFullCheck(snap);
-        Assert.Equal(9, checks.Count);
+        Assert.Equal(10, checks.Count);
         Assert.True(checks.Count(c => c.IsHealthy) >= 7);
 
         var reply = await commander.ExecuteAsync("体检");
@@ -532,8 +555,8 @@ public sealed class ApplicationIntegrationTests : IDisposable
             [10:00:01.000] [INF] 开始执行地图追踪任务: "old.json"
             [10:00:05.000] [INF] 识别到的队伍角色: "钟离,胡桃"
             [10:00:08.000] [WRN] 检测到复苏界面
-            [10:00:09.000] [WRN] 检测到复苏界面
-            [10:00:10.000] [INF] 配置组 "旧组" 执行结束
+            [10:00:45.000] [WRN] 检测到复苏界面
+            [10:00:50.000] [INF] 配置组 "旧组" 执行结束
             [11:00:00.000] [INF] 配置组 "霓裳花" 加载完成，共1个脚本
             [11:00:01.000] [INF] 开始执行地图追踪任务: "01.json"
             [11:02:00.000] [INF] 脚本执行结束: "01.json", 耗时: 1分59.0秒
@@ -813,7 +836,7 @@ public sealed class ApplicationIntegrationTests : IDisposable
         var settings = new JsonSettingsStore(_dataDir);
         settings.Current.BgiRootPath = _bgiRoot;
         settings.Current.AiBrainEnabled = true;
-        settings.Current.AiApiKey = "test-key";
+        settings.Current.AiApiKey = "fixture-placeholder-not-a-key";
         monitor.PollOnce();
 
         var logger = new StructuredAuditLogger(_dataDir);
@@ -823,9 +846,16 @@ public sealed class ApplicationIntegrationTests : IDisposable
 
         var reply = await cmd.ExecuteAsync("帮我弄一个完全非标准口语表达让AI兜底翻译");
         Assert.Equal(1, fakeAi.CallCount);
-        Assert.True(orch.TimerPauseDeadline.HasValue); // 第 1 条「定时暂停 15分钟」真实落地生效！
-        Assert.Contains("15 分钟", reply.Text);
-        Assert.Contains("挂机实况", reply.Text);       // 第 2 条「状态」真实执行并输出战报，绝不被吞掉！
+        // E02 安全红线：未获主人确认前，AI 返回的写操作「定时暂停 15分钟」绝不可直接落地，但只读的「状态」可立即返回！
+        Assert.False(orch.TimerPauseDeadline.HasValue);
+        Assert.Contains("AI 安全确认门禁", reply.Text);
+        Assert.Contains("挂机实况", reply.Text);
+
+        // 主人亲自回复「确认」后，写操作才真正生效（且不再重复调 AI）
+        var confirmReply = await cmd.ExecuteAsync("确认");
+        Assert.Equal(1, fakeAi.CallCount);
+        Assert.True(orch.TimerPauseDeadline.HasValue);
+        Assert.Contains("15 分钟", confirmReply.Text);
 
         // 顺带验证「取消定时」可正确清零定时器
         var cancelTimerReply = await cmd.ExecuteAsync("取消定时");
@@ -1696,7 +1726,8 @@ public sealed class ApplicationIntegrationTests : IDisposable
 
         // 2. 发「换号 养阿罗夏」-> 一步自动切号并直接部署 [植绒草 → 异种合成魔兽]！
         var swBuildReply = await cmd.ExecuteAsync("换号 养阿罗夏");
-        Assert.Contains("全自动换号成功", swBuildReply.Text);
+        Assert.Contains("换号推进中", swBuildReply.Text);
+        Assert.Contains("① 凭证已切换", swBuildReply.Text);
         Assert.Contains("植绒草", swBuildReply.Text);
         Assert.Contains("异种合成魔兽", swBuildReply.Text);
 

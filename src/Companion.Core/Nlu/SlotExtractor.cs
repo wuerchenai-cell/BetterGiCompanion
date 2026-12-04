@@ -54,8 +54,130 @@ public static partial class SlotExtractor
 
     private static readonly string[] NegationBeforeFarmMarkers =
     {
-        "不要刷", "别刷", "不想刷", "不用刷", "不要采", "别采", "不要打", "别打", "先别刷", "先不刷"
+        "不要刷", "别刷", "不想刷", "不用刷", "不要采", "别采", "不要打", "别打", "先别刷", "先不刷",
+        "不要全号", "别全号", "不要多号", "别多号", "不要巡航", "别巡航", "不要清日常", "别清日常",
+        "不要清体力", "别清体力", "不要一条龙", "别一条龙", "不要换号", "别换号", "不要切号", "别切号",
+        "不要养", "别养", "不想养", "不用养", "不要强化", "别强化", "不要跑", "别跑", "不要启动", "别启动",
+        "切勿", "禁止全号", "禁止刷", "禁止换号", "先别换号", "先别全号", "先别养", "千万别"
     };
+
+    private static readonly Regex ExplicitNegationRegex = new(
+        @"(?:^|[，,。；;\s])(?:请)?(?:先)?(?:不要|别|勿|不用|不想|切勿|千万别|千万不要|禁止)\s*(?:再|去|帮我|给我)?(?:刷|采|打|挖|养|强化|升级|培养|换号|切号|全号|所有号|全部账号|全部号|多号|巡航|一条龙|清日常|清体力|跑|执行|启动|开)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ExplicitReplaceNegationBypassRegex = new(
+        @"^(?:别刷了|不刷了|不刷当前)[，,\s]*(?:去|改|换成)",
+        RegexOptions.Compiled);
+
+    // P0 授权门禁：识别“先看看/替我想想/我点头再开始/等我到家自己点/我只是在问/先让我看一下”等未授权/待确认表达
+    private static readonly string[] ApprovalGateMarkers =
+    {
+        "我点头再", "我点头你再", "点头再开始", "点头才开始", "等我点头", "等我确认", "我确认再", "确认再动", "确认后再", "确认再开",
+        "等我到家", "到家自己点", "自己点", "等我回去", "还没回家", "先替我想想", "替我想想", "帮我想想", "先想想",
+        "先看看", "先看下", "先看一下", "先帮我评估", "帮我评估", "评估一下", "评估下", "先出个方案", "先出方案", "给我出个方案", "给我方案", "看看今天能做什么", "今天能做什么",
+        "告诉我理由", "说说理由", "给我理由", "还没让你开始", "还没让你动", "没让你开始", "我只是在问", "只是在问", "只是问问", "先问一下", "先问问",
+        "先别开始", "先别动", "别急着开", "先不要开始", "先不要动", "别直接开始", "别直接动", "先让我看"
+    };
+
+    private static readonly string[] AdvisoryMarkers =
+    {
+        "会不会打断", "会不会影响", "会不会停", "会不会顶掉", "能做什么", "能刷什么", "可以做什么", "怎么安排",
+        "准备材料", "准备素材", "先替我想想", "替我想想", "帮我想想", "告诉我理由", "说说理由", "给个建议", "出个主意", "行不行"
+    };
+
+    private static readonly Regex ConditionalStockRegex = new(
+        @"(?:够了就不用|够了就不|够的话就不用|够的话就不|不够再采|不够再刷|不够的话再|背包凑到|背包凑够|凑到\s*\d+\s*(?:个|朵|颗|块|只|株|份)?就停|凑够\s*\d+\s*(?:个|朵|颗|块|只|株|份)?就停)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ModifyStageRegex = new(
+        @"(?:把)?第\s*([1-6一二三四五六两])\s*(?:项|个|段|步|条)(?:任务|目标)?",
+        RegexOptions.Compiled);
+
+    private static readonly Regex FollowUpNativeRegex = new(
+        @"(?:刷完|跑完|打完|采完|完成后|结束后)(?:再|就|后|自动)?(?:接力|运行|启动|执行)(?:原生配置组|配置组|Pulonia计划|Pulonia|一条龙)\s*([^\s，,。；;!！]*)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex ScopedAutoReportRegex = new(
+        @"(?:(?:只在?)?(?:单子|这单|本单|这个任务|这次)(?:跑着(?:的)?时候|运行时|跑着时|期间)?[，,\s]*)?(?:每隔?|每|定时)\s*(\d+)\s*(?:分钟|分)\s*(?:汇报|播报|发进度|报一次|发状态)(?:一次)?",
+        RegexOptions.Compiled);
+
+    private static readonly Regex NotifyOnCompleteTailRegex = new(
+        @"(?:做完|刷完|采完|打完|跑完|结束后|好了|完了)(?:之后|以后|后)?(?:把?结果)?(?:发给我|告诉我|通知我|发我|回我)|只发这单",
+        RegexOptions.Compiled);
+
+    private static readonly Regex LocalConstraintStripRegex = new(
+        @"(?:别换号|不要换号|不换号|别切号|不要切号|不切号|别打断[^，,。；;]*|不要打断[^，,。；;]*|不打断[^，,。；;]*|别停当前[^，,。；;]*|先别开始|先别动|先不要开始|先不要动|别急着开|别直接开始)",
+        RegexOptions.Compiled);
+
+    private static int ParseSmallChineseOrArabicIndex(string token) => token switch
+    {
+        "1" or "一" => 1,
+        "2" or "二" or "两" => 2,
+        "3" or "三" => 3,
+        "4" or "四" => 4,
+        "5" or "五" => 5,
+        "6" or "六" => 6,
+        _ => 0
+    };
+
+    private static bool DetectApprovalRequired(string norm)
+    {
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        if (ApprovalGateMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase))) return true;
+        // 典型条件假设问句：“如果现在去采XX，会不会……”
+        if ((norm.Contains("如果现在", StringComparison.Ordinal) || norm.Contains("要是现在", StringComparison.Ordinal) || norm.Contains("假如现在", StringComparison.Ordinal)) &&
+            (norm.Contains("会不会", StringComparison.Ordinal) || norm.Contains("吗", StringComparison.Ordinal) || norm.Contains("?", StringComparison.Ordinal) || norm.Contains("？", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool DetectAdvisoryConsultation(string norm) =>
+        !string.IsNullOrWhiteSpace(norm) &&
+        AdvisoryMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase));
+
+    private static bool DetectLongFeedbackOrNote(string norm)
+    {
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        if (norm.Contains("bug", StringComparison.OrdinalIgnoreCase) ||
+            norm.Contains("逻辑有问题", StringComparison.Ordinal) ||
+            norm.Contains("好像默认", StringComparison.Ordinal) ||
+            norm.Contains("但是不识别", StringComparison.Ordinal) ||
+            norm.Contains("没有办法换队", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (norm.Length >= 20 &&
+            (norm.Contains("好像", StringComparison.Ordinal) ||
+             norm.Contains("估计是", StringComparison.Ordinal) ||
+             norm.Contains("明明", StringComparison.Ordinal) ||
+             norm.Contains("觉得", StringComparison.Ordinal)) &&
+            !Regex.IsMatch(norm, @"^(?:帮我|请)?(?:先)?(?:排队|插队|改刷|刷|采|打|挖|养|换号|切号|换队|全号)"))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool DetectExplicitActionNegation(string norm)
+    {
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        // 豁免合法精确停止/取消/显式改刷指令
+        if (norm is "不刷了" or "取消" or "算了" or "不用了" or "不要了"
+            or "关闭定时汇报" or "取消定时汇报" or "关闭自动汇报" or "别自动汇报" or "取消定时播报" or "关闭定时播报"
+            or "取消关机" or "取消休眠" or "不要关机" or "不关机" or "不休眠" or "别关机" or "别休眠"
+            or "取消定时" or "关闭定时" or "不要定时"
+            or "取消巡航" or "停止巡航" or "中止巡航" or "取消多号巡航")
+        {
+            return false;
+        }
+        if (ExplicitReplaceNegationBypassRegex.IsMatch(norm)) return false;
+
+        return NegationBeforeFarmMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase)) ||
+               ExplicitNegationRegex.IsMatch(norm);
+    }
 
     private static readonly (string[] Keywords, string SoloTaskName, string DisplayName)[] SoloTaskMappings =
     {
@@ -79,9 +201,59 @@ public static partial class SlotExtractor
         };
         if (string.IsNullOrEmpty(norm)) return slots;
 
-        // 1. 概念问句与否定句守卫（Bug-24）
+        // 1. 概念问句、反馈吐槽长句（实机 Bug #7）、P0 授权门禁与委托边界约束、广义否定作用域守卫（A01）
         slots.IsConceptQuestion = ConceptQuestionMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase));
-        slots.HasNegationBeforeAction = NegationBeforeFarmMarkers.Any(m => norm.Contains(m, StringComparison.OrdinalIgnoreCase));
+        slots.IsLongFeedbackOrNote = DetectLongFeedbackOrNote(norm);
+        slots.RequiresUserApproval = DetectApprovalRequired(norm);
+        slots.IsAdvisoryOrConsultation = DetectAdvisoryConsultation(norm);
+        slots.ConstraintNoAccountSwitch = norm.Contains("别换号") || norm.Contains("不要换号") || norm.Contains("不换号") || norm.Contains("别切号") || norm.Contains("不要切号") || norm.Contains("不切号");
+        slots.ConstraintDoNotInterruptCurrent = norm.Contains("别打断") || norm.Contains("不要打断") || norm.Contains("不打断") || norm.Contains("别停当前") || norm.Contains("让它跑完") || norm.Contains("别顶掉");
+        slots.IsConditionalStockCheck = ConditionalStockRegex.IsMatch(norm);
+
+        // P0 精准区分“含局部边界约束的咨询委托”与“整句纯粹否定禁止”：
+        // 例如「我在给仆人准备材料，先看看，别换号，别打断现在这趟」-> 剥离局部约束后走 ConsultDelegationPlan，而非整句丢弃！
+        // 而「不要全号清日常」「不要刷植绒草」「别换号」（无咨询/委托目标）-> 依然 100% 命中 HasNegationBeforeAction 零副作用拦截！
+        if (slots.RequiresUserApproval || slots.IsAdvisoryOrConsultation)
+        {
+            string withoutLocalConstraints = LocalConstraintStripRegex.Replace(norm, " ");
+            slots.HasNegationBeforeAction = DetectExplicitActionNegation(withoutLocalConstraints);
+        }
+        else
+        {
+            slots.HasNegationBeforeAction = DetectExplicitActionNegation(norm);
+        }
+
+        // P1 中途改单序号抽取（如“第二项只采2个，其他都按原来的”）
+        var modM = ModifyStageRegex.Match(norm);
+        if (modM.Success &&
+            (norm.Contains("只采") || norm.Contains("只刷") || norm.Contains("只打") || norm.Contains("改成") || norm.Contains("改为") ||
+             norm.Contains("换成") || norm.Contains("改到") || norm.Contains("调整") || norm.Contains("改一下") || norm.Contains("按原来")))
+        {
+            int idxVal = ParseSmallChineseOrArabicIndex(modM.Groups[1].Value);
+            if (idxVal >= 1) slots.ModifyStageIndex = idxVal;
+        }
+
+        // 跨端 11 生产入口：后置受控原生配置组 / Pulonia / 一条龙接力提取
+        var fuM = FollowUpNativeRegex.Match(cleaned);
+        if (fuM.Success)
+        {
+            string rawTail = fuM.Groups[1].Value.Trim(' ', '，', ',', '。', '【', '】', '"', '「', '」');
+            if (fuM.Value.Contains("Pulonia", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(rawTail))
+            {
+                slots.FollowUpIsPulonia = true;
+                slots.FollowUpNativeGroup = rawTail;
+            }
+            else if (fuM.Value.Contains("一条龙", StringComparison.Ordinal))
+            {
+                slots.FollowUpIsPulonia = false;
+                slots.FollowUpNativeGroup = string.IsNullOrWhiteSpace(rawTail) ? "默认配置" : rawTail;
+            }
+            else if (!string.IsNullOrWhiteSpace(rawTail))
+            {
+                slots.FollowUpIsPulonia = false;
+                slots.FollowUpNativeGroup = rawTail;
+            }
+        }
 
         // 2. 换队优先识别（Bug-26 & Bug-27：使用未转钟点前的原始 cleaned 保留“一点红”等队名，并彻底清洗前导逗号/冒号/引号！）
         var directParty = DirectSwitchPartyRegex().Match(cleaned);
@@ -133,7 +305,7 @@ public static partial class SlotExtractor
         }
 
         // 6. 完后电源动作（含取消关机/休眠，可与其他意图组合！）
-        if (norm.Contains("取消关机") || norm.Contains("取消休眠") || norm.Contains("不要关机") || norm.Contains("不关机") || norm.Contains("不休眠"))
+        if (norm.Contains("取消关机") || norm.Contains("取消休眠") || norm.Contains("不要关机") || norm.Contains("别关机") || norm.Contains("不关机") || norm.Contains("不要休眠") || norm.Contains("别休眠") || norm.Contains("不休眠"))
         {
             slots.PostPowerAction = PostCompletionPowerAction.None;
         }
@@ -184,8 +356,29 @@ public static partial class SlotExtractor
             }
         }
 
-        // 8. 刷取时长与件数（剥离定时停短语避免误抽）
-        string withoutTimer = InlineStopClockRegex().Replace(norm, " ");
+        // 8. 本单/全局定时汇报与完成后通知尾句抽取（证据 6 & 9：先剥离避免“每5分钟汇报”污染刷取时长或触发状态查词！）
+        string withoutReport = norm;
+        var scRepM = ScopedAutoReportRegex.Match(norm);
+        if (scRepM.Success && int.TryParse(scRepM.Groups[1].Value, out int repMinVal))
+        {
+            slots.AutoReportIntervalMinutes = Math.Clamp(repMinVal, 0, 240);
+            bool hasScopeHint = norm.Contains("单子跑着", StringComparison.Ordinal) ||
+                                norm.Contains("这单", StringComparison.Ordinal) ||
+                                norm.Contains("本单", StringComparison.Ordinal) ||
+                                norm.Contains("这次", StringComparison.Ordinal) ||
+                                norm.Contains("这个任务", StringComparison.Ordinal);
+            withoutReport = ScopedAutoReportRegex.Replace(withoutReport, " ");
+            bool hasOtherActionContent = Regex.IsMatch(withoutReport, @"(?:刷|采|打|挖|养|秘境|地脉|首领|一条龙|排队|插队)");
+            slots.AutoReportScopeCurrentTaskOnly = hasScopeHint || hasOtherActionContent;
+        }
+        if (NotifyOnCompleteTailRegex.IsMatch(norm))
+        {
+            slots.NotifyOnCompleteRequested = true;
+            withoutReport = NotifyOnCompleteTailRegex.Replace(withoutReport, " ");
+        }
+
+        // 8b. 刷取时长与件数（剥离定时停与定时汇报短语避免误抽）
+        string withoutTimer = InlineStopClockRegex().Replace(withoutReport, " ");
         withoutTimer = InlineTimerPauseRegex().Replace(withoutTimer, " ");
         withoutTimer = PrefixTimerPauseRegex().Replace(withoutTimer, " ");
         var hrM = InlineHoursRegex().Match(withoutTimer);
@@ -206,15 +399,22 @@ public static partial class SlotExtractor
         if (cntM.Success && int.TryParse(cntM.Groups[1].Value, out int cnt) && cnt > 0)
         {
             slots.TargetCount = cnt;
+            bool isStockGoal = slots.IsConditionalStockCheck ||
+                               Regex.IsMatch(withoutTimer, @"(?:背包)?(?:凑到|凑够|攒到|攒够|补到|补够|刷到|采到|达到|有没有)\s*\d+\s*(?:个|件|朵|颗|块|只|株|份|把|根)");
+            slots.GoalMode = isStockGoal
+                ? Operations.OperationGoalMode.TargetStock
+                : Operations.OperationGoalMode.DeltaCount;
         }
 
-        // 9. 状态 + 截屏复合查询标志（覆盖「刷了多少」「刷去多少内容」「收获」「捡了啥」等自然口语）
-        slots.WantScreenshot = norm.Contains("截屏") || norm.Contains("截图") || norm.Contains("看画面") || norm.Contains("看看画面") || norm.Contains("现在画面") || norm.Contains("看下画面");
-        slots.WantStatus = norm.Contains("状态") || norm.Contains("进度") || norm.Contains("刷到哪") || norm.Contains("挂机实况") || norm.Contains("汇报") ||
-                           norm.Contains("收获") || norm.Contains("战报") || norm.Contains("成果") ||
-                           norm.Contains("刷了多少") || norm.Contains("刷去多少") || norm.Contains("刷了啥") || norm.Contains("刷了什么") ||
-                           norm.Contains("刷到啥") || norm.Contains("刷到什么") || norm.Contains("采了多少") || norm.Contains("挖了多少") ||
-                           norm.Contains("打了多少") || norm.Contains("捡了多少") || norm.Contains("捡了啥") || norm.Contains("捡了什么");
+        // 9. 状态 + 截屏复合查询标志（覆盖「刷了多少」「现在到哪一步了」「现在电脑在做什么」等自然口语，但排除定时汇报设定词）
+        slots.WantScreenshot = withoutReport.Contains("截屏") || withoutReport.Contains("截图") || withoutReport.Contains("看画面") || withoutReport.Contains("看看画面") || withoutReport.Contains("现在画面") || withoutReport.Contains("看下画面");
+        slots.WantStatus = withoutReport.Contains("状态") || withoutReport.Contains("进度") || withoutReport.Contains("刷到哪") || withoutReport.Contains("挂机实况") || withoutReport.Contains("汇报") ||
+                           withoutReport.Contains("收获") || withoutReport.Contains("战报") || withoutReport.Contains("成果") ||
+                           withoutReport.Contains("到哪一步") || withoutReport.Contains("到哪了") || withoutReport.Contains("做到哪") || withoutReport.Contains("采到哪") ||
+                           withoutReport.Contains("电脑在做什么") || withoutReport.Contains("电脑在干嘛") || withoutReport.Contains("电脑在干什么") ||
+                           withoutReport.Contains("刷了多少") || withoutReport.Contains("刷去多少") || withoutReport.Contains("刷了啥") || withoutReport.Contains("刷了什么") ||
+                           withoutReport.Contains("刷到啥") || withoutReport.Contains("刷到什么") || withoutReport.Contains("采了多少") || withoutReport.Contains("挖了多少") ||
+                           withoutReport.Contains("打了多少") || withoutReport.Contains("捡了多少") || withoutReport.Contains("捡了啥") || withoutReport.Contains("捡了什么");
 
         // 10. 账号指向与防顶号守卫（彻底结构化修复 Bug-15 / Bug-25 / Bug-26！）
         ExtractAccountDirectives(norm, knownAccountAliases, slots);
@@ -279,9 +479,16 @@ public static partial class SlotExtractor
             slots.UserFinishedPlaying = true;
         }
 
-        // 用户自己要玩某个号（如“我要玩自己”“我现在要玩游戏了”“我要上朋友号”）
+        // 若句中明确约束“别换号/不换号”，直接禁止触发换号解析！
+        if (slots.ConstraintNoAccountSwitch)
+        {
+            return;
+        }
+
+        // 用户自己要玩某个号（如“我要玩自己”“我现在要自己玩了”“我现在要玩游戏了”“我要上朋友号”）
         bool mentionsUserPlaying =
-            norm.Contains("我要玩") || norm.Contains("要玩游戏") || norm.Contains("现在要玩") || norm.Contains("我要上") || norm.Contains("手机玩") || norm.Contains("我玩自己") || norm.Contains("我上自己");
+            norm.Contains("我要玩") || norm.Contains("要玩游戏") || norm.Contains("现在要玩") || norm.Contains("要自己玩") || norm.Contains("自己玩了") ||
+            norm.Contains("我要自己玩") || norm.Contains("交回控制") || norm.Contains("我要上") || norm.Contains("手机玩") || norm.Contains("我玩自己") || norm.Contains("我上自己");
         slots.UserWantsToPlaySelf = mentionsUserPlaying;
 
         // 只有在出现明确指向“电脑切换目标”的动词/分段词时，才把其中出现的账号名当作电脑目标（杜绝「我要上朋友号」反手在电脑登录朋友号顶号！）

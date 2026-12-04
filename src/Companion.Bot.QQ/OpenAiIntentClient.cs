@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Companion.Core.Contracts;
+using Companion.Core.Diagnostics;
 using Companion.Core.StateMachine;
 
 namespace Companion.Bot.QQ;
@@ -49,12 +50,16 @@ public sealed class OpenAiIntentClient : IAiIntentClient, IDisposable
                 : baseUrl + "/chat/completions";
 
             string todayText = $"{DateTime.Now:yyyy-MM-dd dddd}";
+            var safeLabels = accountLabels.Select(PrivacySanitizer.SanitizeForCloudLlm).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
+            string safeAccountLabel = PrivacySanitizer.SanitizeForCloudLlm(currentState.CurrentAccount.DisplayLabel);
+            string safeUserMessage = PrivacySanitizer.SanitizeForCloudLlm(userMessage);
+
             var contextBuilder = new StringBuilder();
             contextBuilder.AppendLine($"当前时间：{todayText} | 运行阶段：{currentState.PhaseDisplayName}");
-            contextBuilder.AppendLine($"当前账号：{currentState.CurrentAccount.DisplayLabel} | 已存账号：{(accountLabels.Count > 0 ? string.Join("、", accountLabels) : "仅当前号")}");
-            contextBuilder.AppendLine($"当前任务：{currentState.GroupName}（{currentState.CompletedTasks}/{currentState.TotalTasks}）| 本次收获：{currentState.SessionTotalLootCount} 件");
+            contextBuilder.AppendLine($"当前账号：{safeAccountLabel} | 已存账号：{(safeLabels.Count > 0 ? string.Join("、", safeLabels) : "仅当前号")}");
+            contextBuilder.AppendLine($"当前任务：{PrivacySanitizer.SanitizeForCloudLlm(currentState.GroupName)}（{currentState.CompletedTasks}/{currentState.TotalTasks}）| 本次收获：{currentState.SessionTotalLootCount} 件");
             if (!string.IsNullOrWhiteSpace(extraContext?.AccountPartiesSummary))
-                contextBuilder.AppendLine($"当前账号配队：{extraContext.AccountPartiesSummary}");
+                contextBuilder.AppendLine($"当前账号配队：{PrivacySanitizer.SanitizeForCloudLlm(extraContext.AccountPartiesSummary)}");
             if (!string.IsNullOrWhiteSpace(extraContext?.TodayOpenDomainsSummary))
                 contextBuilder.AppendLine($"今日秘境开放：{extraContext.TodayOpenDomainsSummary}");
             if (extraContext?.ActiveCooldownNames is { Count: > 0 })
@@ -63,38 +68,38 @@ public sealed class OpenAiIntentClient : IAiIntentClient, IDisposable
                 contextBuilder.AppendLine($"与本轮最相关的真实目标（秘境/地脉/首领/配置组/JS/素材）：{string.Join("、", sampleTargetNames.Take(25))}");
 
             string systemPrompt =
-                "你是 BetterGI Companion 的智能规划大脑。根据实时状态、对话历史和真实可用目标，把用户自然口语拆解为 1~5 条内部可执行标准指令。\n" +
+                "你是 BetterGI Companion 的智能规划助手。根据实时状态、对话历史和真实可用目标，把用户自然口语拆解为 1~5 条内部标准指令。\n" +
                 "必须严格只输出单个 JSON 对象，不得包含多余 Markdown 说明：{\"commands\":[\"...\"],\"reply\":\"...\"}\n" +
-                "支持的标准指令：\n" +
-                "• 查询与诊断：状态、查队列、截屏、今日秘境、查配队、战斗方案、冷却、体检、账号\n" +
-                "• 秘境/地脉/首领/日常：刷 虹灵的净土 4次、刷 褪色的剧场、刷 摩拉花 4次、刷 经验花、打 水形幻人 2次、打幽境危战、领历练点、一条龙\n" +
-                "• 角色与武器养成：养 仆人、排队 养 仆人、直接养 阿罗夏、养 仆人专武、排队 养 雾切、直接养 龙王专武、谁用 魔像禁卫\n" +
-                "• 大世界与连刷：刷 慕风蘑菇、刷 水晶块 30分钟、刷 慕风蘑菇 和 风车菊、插队 植绒草、排队 骗骗花\n" +
-                "• JS脚本与原生配置组：跑 尘歌壶洞天百宝购买\n" +
-                "• 多号与巡航：换号、切号 朋友 刷 植绒草、全号清日常、全号清体力、空号待命、换回我的号\n" +
-                "• 队伍与流程控制：换队 队伍名、设置秘境队 队伍名、设置首领队 队伍名、设置好感队 队伍名、暂停、继续、停止、跑完停、跳过、30分钟后停、刷完关机、刷完休眠、取消关机\n" +
-                "安全规则：\n" +
+                "安全权限边界（极其重要）：\n" +
                 "1. 严禁编造不存在的秘境或材料名，优先从给定的「真实目标」列表中挑选准确名称；\n" +
                 "2. 如果用户想刷的天赋本或武器材料本今天未开放，commands 留空并在 reply 中提醒今天未开放并告知今日开放内容；\n" +
-                "3. 绝不建议消耗脆弱树脂；纯问答或闲聊时 commands 留空并在 reply 用简洁专业中文回答。";
+                "3. 若用户在否定、制止或取消任务（如“不要刷/别换号/别关机”），commands 必须留空，绝不反推执行动作；\n" +
+                "4. 绝不建议消耗脆弱树脂；纯问答或闲聊时 commands 留空并在 reply 用简洁专业中文回答；\n" +
+                "5. 所有写操作（刷图、换号、停止、清冷却、巡航、电源预约）由客户端按安全白名单拦截，高风险动作需用户亲自二次确认。\n" +
+                "支持的标准指令：\n" +
+                "【当前版本完整指令能力目录（F02 同源）】\n" +
+                CompanionCapabilities.BuildAiCapabilitySummary() + "\n" +
+                "注意：所有写操作/高危控制命令均由本地安全门禁拦截并要求主人亲自发「确认」，严禁输出「确认 / 是的 / 继续」等元确认指令。";
 
             var messages = new List<object>
             {
                 new { role = "system", content = systemPrompt }
             };
 
-            if (extraContext?.RecentHistory is { Count: > 0 })
+            int historyLimit = settings.AiSendHistoryEnabled ? Math.Clamp(settings.AiHistoryMaxMessages, 0, 10) : 0;
+            if (historyLimit > 0 && extraContext?.RecentHistory is { Count: > 0 })
             {
-                foreach (var (role, content) in extraContext.RecentHistory.TakeLast(10))
+                foreach (var (role, content) in extraContext.RecentHistory.TakeLast(historyLimit))
                 {
                     if (string.IsNullOrWhiteSpace(content)) continue;
                     string safeRole = string.Equals(role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user";
-                    string clipped = content.Length > 260 ? content[..260] + "..." : content;
+                    string sanitized = PrivacySanitizer.SanitizeForCloudLlm(content);
+                    string clipped = sanitized.Length > 260 ? sanitized[..260] + "..." : sanitized;
                     messages.Add(new { role = safeRole, content = clipped });
                 }
             }
 
-            messages.Add(new { role = "user", content = $"[实时上下文]\n{contextBuilder}\n[本轮用户消息]\n{userMessage}" });
+            messages.Add(new { role = "user", content = $"[实时上下文]\n{contextBuilder}\n[本轮用户消息]\n{safeUserMessage}" });
 
             var reqBody = new
             {

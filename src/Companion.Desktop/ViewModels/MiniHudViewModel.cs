@@ -253,11 +253,24 @@ public sealed partial class MiniHudViewModel : ObservableObject
             targetChip = $" · 目标 {cur}/{_settings.Current.TrackedLootTargetCount}";
         }
 
-        // 未完整刷完警示（绝不谎报跑完！）
-        HasIncompleteWarning = s.LastRunWasIncomplete && !s.IsActivelyWorking;
-        IncompleteWarningText = HasIncompleteWarning
-            ? $"上次【{s.GroupName}】未完整跑完：{s.LastIncompleteReason}"
-            : string.Empty;
+        // 未完整刷完或最近任务部分完成/未核实警示（三端同源，绝不谎报跑完！）
+        var latestOp = _orchestrator.Operations?.TryGetLatest(s.CurrentAccount.AccountKey);
+        if (latestOp != null && latestOp.GoalOutcome is Companion.Core.Operations.OperationGoalOutcome.Partial
+                or Companion.Core.Operations.OperationGoalOutcome.Unverified
+                or Companion.Core.Operations.OperationGoalOutcome.Failed &&
+            !s.IsActivelyWorking)
+        {
+            HasIncompleteWarning = true;
+            IncompleteWarningText = $"{latestOp.ShortTag} {latestOp.FormatGoalProgressText()}" +
+                                    (string.IsNullOrWhiteSpace(latestOp.FailureReason) ? string.Empty : $"（{latestOp.FailureReason}）");
+        }
+        else
+        {
+            HasIncompleteWarning = s.LastRunWasIncomplete && !s.IsActivelyWorking;
+            IncompleteWarningText = HasIncompleteWarning
+                ? $"上次【{s.GroupName}】未完整跑完：{s.LastIncompleteReason}"
+                : string.Empty;
+        }
 
         // 1. 胶囊条 + 迷你小悬浮球紧凑文案（纯清晰文字，配合原生矢量图标！）
         if (!s.IsBgiProcessRunning)
@@ -552,7 +565,7 @@ public sealed partial class MiniHudViewModel : ObservableObject
             ShowToast(r.Message.Split('\n')[0]);
             return;
         }
-        var res = await _orchestrator.TogglePauseResumeAsync();
+        var res = await _orchestrator.SetPauseStateAsync(_latest.Phase != SessionRunPhase.Paused, "游戏浮窗");
         ShowToast(res.Message);
     }
 

@@ -35,8 +35,9 @@ public sealed class AccountLedgerStore
     private DateTime _lastAutoProbeAt = DateTime.MinValue;
     private int _manualCounter;
 
-    // 主动换号保护锁（Bug-03）：锁定期内严格屏蔽一切陈旧 UID 反噬
+    // 主动换号保护锁（A04 加固）：记录加锁时刻，仅允许晚于加锁时刻且来自可信实时日志/OCR 的匹配观测提前解除锁！
     private string _switchLockUid = string.Empty;
+    private DateTime _switchLockArmedUtc = DateTime.MinValue;
     private DateTime _switchLockUntilUtc = DateTime.MinValue;
 
     public string LastDetectionSource { get; private set; } = "系统探测";
@@ -55,10 +56,11 @@ public sealed class AccountLedgerStore
         lock (_lock)
         {
             _switchLockUid = targetUid.Trim();
-            _switchLockUntilUtc = DateTime.UtcNow.Add(duration);
+            _switchLockArmedUtc = DateTime.UtcNow;
+            _switchLockUntilUtc = _switchLockArmedUtc.Add(duration);
             _lastDetectedUid = _switchLockUid;
             _lastOcrConfirmedUid = _switchLockUid;
-            _lastOcrConfirmedUtc = DateTime.UtcNow;
+            _lastOcrConfirmedUtc = _switchLockArmedUtc;
             _pendingConfirmOcrUid = string.Empty;
         }
     }
@@ -90,7 +92,16 @@ public sealed class AccountLedgerStore
                 string detected = (sysUid ?? string.Empty).Trim();
 
                 bool blockedByLock = IsAccountSwitchLocked && !string.Equals(detected, _switchLockUid, StringComparison.Ordinal);
-                if (IsAccountSwitchLocked && string.Equals(detected, _switchLockUid, StringComparison.Ordinal) && sysSrc != "注册表")
+                // A04 修复：严禁由“注册表”快照（刚由换号事务写入）或早于加锁时刻的旧文件提前解除 90 秒换号保护锁！
+                // 仅当收到非注册表来源（如游戏登录后重写的 UidInfo.txt、实时日志或 OCR）且观测时间晚于加锁后 >=1 秒时才确认新号已真正上线。
+                bool isRegistryOrUnknownSource =
+                    string.IsNullOrWhiteSpace(sysSrc) ||
+                    sysSrc.Contains("注册表", StringComparison.OrdinalIgnoreCase) ||
+                    sysSrc.Contains("系统探测", StringComparison.OrdinalIgnoreCase);
+                bool isFreshTrustedLiveSource =
+                    !isRegistryOrUnknownSource &&
+                    sysUtc >= _switchLockArmedUtc.AddSeconds(1);
+                if (IsAccountSwitchLocked && string.Equals(detected, _switchLockUid, StringComparison.Ordinal) && isFreshTrustedLiveSource)
                 {
                     _switchLockUid = string.Empty;
                     _switchLockUntilUtc = DateTime.MinValue;

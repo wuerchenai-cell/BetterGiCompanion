@@ -16,12 +16,13 @@ using Microsoft.Win32;
 namespace Companion.Infrastructure.Accounts;
 
 /// <summary>
-/// 企业级多账号免密凭证保险箱（100% 兼容旧版 hud_account_vault.json，内置 Bug-03/09/10 全部防串号加固）
+/// 多账号免密凭证保险箱（Windows 当前用户 DPAPI 静态加密 + 旧版 Base64 自校验无损迁移 + 注册表备份回滚 + 计划归属隔离）
 /// </summary>
 public sealed class AccountVaultStore : IAccountVaultStore
 {
     private sealed class VaultFile
     {
+        public int FormatVersion { get; set; } = 2;
         public List<SavedAccountProfile> Profiles { get; set; } = new();
     }
 
@@ -34,14 +35,16 @@ public sealed class AccountVaultStore : IAccountVaultStore
     private readonly string _vaultFilePath;
     private readonly string _dataDirectory;
     private readonly IAuditLogger _logger;
+    private readonly ISecretProtector _protector;
     private readonly object _lock = new();
     private readonly List<SavedAccountProfile> _profiles = new();
 
-    public AccountVaultStore(string dataDirectory, IAuditLogger logger)
+    public AccountVaultStore(string dataDirectory, IAuditLogger logger, ISecretProtector? protector = null)
     {
         _dataDirectory = dataDirectory;
         _vaultFilePath = Path.Combine(dataDirectory, "hud_account_vault.json");
         _logger = logger;
+        _protector = protector ?? WindowsDpapiProtector.Instance;
         Load();
     }
 
@@ -111,8 +114,40 @@ public sealed class AccountVaultStore : IAccountVaultStore
         }
 
         string key = string.IsNullOrWhiteSpace(accountKey) ? $"uid:{cleanUid}" : accountKey.Trim();
+
+        // 先对所有注册表原始字节执行 DPAPI 加密并做往返解密自校验，确认无损后再更新内存并写盘
+        string protectedAdl;
+        string protectedLastUid = string.Empty;
+        var protectedAll = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            protectedAdl = ProtectAndVerifyBytes(regSnap.Value.AdlBytes);
+            if (regSnap.Value.LastUidBytes.Length > 0)
+            {
+                protectedLastUid = ProtectAndVerifyBytes(regSnap.Value.LastUidBytes);
+            }
+            foreach (var kv in regSnap.Value.AllRawValues)
+            {
+                if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value is { Length: > 0 })
+                {
+                    protectedAll[kv.Key] = ProtectAndVerifyBytes(kv.Value);
+                }
+            }
+            if (!protectedAll.ContainsKey(regSnap.Value.AdlName))
+                protectedAll[regSnap.Value.AdlName] = protectedAdl;
+            if (!string.IsNullOrWhiteSpace(regSnap.Value.LastUidName) && !string.IsNullOrWhiteSpace(protectedLastUid) &&
+                !protectedAll.ContainsKey(regSnap.Value.LastUidName))
+                protectedAll[regSnap.Value.LastUidName] = protectedLastUid;
+        }
+        catch (Exception ex)
+        {
+            _logger.Error("AccountVault", $"免密凭证 DPAPI 加密校验失败，已中止写入：{ex.Message}");
+            return OperationResult.Fail($"免密凭证加密校验失败：{ex.Message}", "VAULT_DPAPI_ERR");
+        }
+
         lock (_lock)
         {
+            var backupSnapshot = CloneProfilesLocked();
             var existing = _profiles.FirstOrDefault(p =>
                 string.Equals(p.Uid, cleanUid, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(p.AccountKey, key, StringComparison.OrdinalIgnoreCase));
@@ -126,26 +161,23 @@ public sealed class AccountVaultStore : IAccountVaultStore
             if (!string.IsNullOrWhiteSpace(alias)) existing.Alias = alias.Trim();
             existing.RegistrySubKey = regSnap.Value.SubKey;
             existing.AdlValueName = regSnap.Value.AdlName;
-            existing.AdlBase64 = Convert.ToBase64String(regSnap.Value.AdlBytes);
+            existing.AdlBase64 = protectedAdl;
             existing.LastUidValueName = regSnap.Value.LastUidName;
-            existing.LastUidBase64 = regSnap.Value.LastUidBytes.Length > 0 ? Convert.ToBase64String(regSnap.Value.LastUidBytes) : string.Empty;
-            // V2-Bug-12 修复：保留该注册表子键下枚举到的全部 MIHOYOSDK_ADL_* 与 __LastUid__* 值，严禁删瘦多值凭证！
-            existing.RegistryBase64Values = new Dictionary<string, string>(regSnap.Value.AllBase64Values, StringComparer.OrdinalIgnoreCase);
-            if (!existing.RegistryBase64Values.ContainsKey(existing.AdlValueName))
-            {
-                existing.RegistryBase64Values[existing.AdlValueName] = existing.AdlBase64;
-            }
-            if (!string.IsNullOrWhiteSpace(existing.LastUidValueName) && !string.IsNullOrWhiteSpace(existing.LastUidBase64) &&
-                !existing.RegistryBase64Values.ContainsKey(existing.LastUidValueName))
-            {
-                existing.RegistryBase64Values[existing.LastUidValueName] = existing.LastUidBase64;
-            }
+            existing.LastUidBase64 = protectedLastUid;
+            existing.RegistryBase64Values = protectedAll;
             existing.SavedAt = DateTime.Now;
-            SaveInternal();
+
+            var saveRes = SaveInternal();
+            if (!saveRes.Ok)
+            {
+                _profiles.Clear();
+                _profiles.AddRange(backupSnapshot);
+                return saveRes;
+            }
         }
 
-        _logger.Info("AccountVault", $"已安全归档账号免密凭证：{AccountDisplayInfo.MaskUid(cleanUid)} ({alias})");
-        return OperationResult.Success("免密凭证已安全归档");
+        _logger.Info("AccountVault", $"已通过 Windows DPAPI 加密归档账号免密凭证：{AccountDisplayInfo.MaskUid(cleanUid)} ({alias})");
+        return OperationResult.Success("免密凭证已安全加密归档");
     }
 
     public OperationResult UpdateAlias(string selector, string newAlias, IDictionary<string, string>? settingsAliases = null)
@@ -160,12 +192,18 @@ public sealed class AccountVaultStore : IAccountVaultStore
 
         lock (_lock)
         {
+            string oldAlias = target.Alias;
             target.Alias = cleanAlias;
+            var saveRes = SaveInternal();
+            if (!saveRes.Ok)
+            {
+                target.Alias = oldAlias;
+                return saveRes;
+            }
             if (settingsAliases != null && !string.IsNullOrWhiteSpace(target.Uid))
             {
                 settingsAliases[target.Uid] = cleanAlias;
             }
-            SaveInternal();
         }
         return OperationResult.Success($"已将 {target.MaskedUid} 备注为【{cleanAlias}】");
     }
@@ -177,43 +215,95 @@ public sealed class AccountVaultStore : IAccountVaultStore
             return OperationResult.Fail("目标账号缺少有效的免密注册表凭证", "VAULT_INVALID_CRED");
         }
 
+        // 阶段 1：写入注册表前，先完整解密并校验目标账号所有待写键值，防止中途解密失败导致原登录态被清空
+        var decodedTargetValues = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            string subKeyPath = string.IsNullOrWhiteSpace(target.RegistrySubKey) ? GenshinRegistryPaths[0] : target.RegistrySubKey;
+            if (target.RegistryBase64Values != null && target.RegistryBase64Values.Count > 0)
+            {
+                foreach (var kv in target.RegistryBase64Values)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value)) continue;
+                    if (!_protector.TryUnprotectBytes(kv.Value, out byte[] raw, out _) || raw.Length == 0)
+                    {
+                        return OperationResult.Fail($"目标账号凭证项「{kv.Key}」解密失败（可能非当前 Windows 用户加密或文件损坏），已中止换号以保护当前登录态", "VAULT_DECRYPT_ERR");
+                    }
+                    decodedTargetValues[kv.Key] = raw;
+                }
+            }
+            else
+            {
+                if (!_protector.TryUnprotectBytes(target.AdlBase64, out byte[] adlBytes, out _) || adlBytes.Length == 0)
+                {
+                    return OperationResult.Fail("目标账号主免密令牌解密失败，已中止换号以保护当前登录态", "VAULT_DECRYPT_ERR");
+                }
+                decodedTargetValues[target.AdlValueName] = adlBytes;
+                if (!string.IsNullOrWhiteSpace(target.LastUidValueName) && !string.IsNullOrWhiteSpace(target.LastUidBase64))
+                {
+                    if (!_protector.TryUnprotectBytes(target.LastUidBase64, out byte[] uidBytes, out _) || uidBytes.Length == 0)
+                    {
+                        return OperationResult.Fail("目标账号 LastUid 凭证解密失败，已中止换号以保护当前登录态", "VAULT_DECRYPT_ERR");
+                    }
+                    decodedTargetValues[target.LastUidValueName] = uidBytes;
+                }
+            }
 
+            bool hasAdl = decodedTargetValues.Keys.Any(k => k.StartsWith("MIHOYOSDK_ADL_", StringComparison.OrdinalIgnoreCase));
+            if (!hasAdl)
+            {
+                return OperationResult.Fail("目标账号凭证缺少 MIHOYOSDK_ADL 登录令牌，已中止换号", "VAULT_INVALID_CRED");
+            }
+        }
+        catch (Exception ex)
+        {
+            return OperationResult.Fail($"校验目标账号凭证失败：{ex.Message}", "VAULT_DECRYPT_ERR");
+        }
+
+        string subKeyPath = string.IsNullOrWhiteSpace(target.RegistrySubKey) ? GenshinRegistryPaths[0] : target.RegistrySubKey;
+        var previousRegBackup = new Dictionary<string, (object Value, RegistryValueKind Kind)>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
             using var key = Registry.CurrentUser.CreateSubKey(subKeyPath, writable: true);
             if (key == null) return OperationResult.Fail($"无法写入注册表项：{subKeyPath}", "VAULT_REG_ACCESS");
 
-            // Bug-09 修复：写入新凭证前先枚举删除残留的旧 MIHOYOSDK_ADL_* 与 __LastUid__* 值名防双键冲突！
+            // 阶段 2：先完整备份当前注册表内全部 MIHOYOSDK_ADL_* 与 __LastUid__* 键值，保证写入失败可自动回滚
             foreach (string valName in key.GetValueNames().ToArray())
             {
                 if (valName.StartsWith("MIHOYOSDK_ADL_", StringComparison.OrdinalIgnoreCase) ||
                     valName.StartsWith("__LastUid__", StringComparison.OrdinalIgnoreCase))
                 {
-                    try { key.DeleteValue(valName, throwOnMissingValue: false); } catch { }
-                }
-            }
-
-            if (target.RegistryBase64Values != null && target.RegistryBase64Values.Count > 0)
-            {
-                foreach (var kv in target.RegistryBase64Values)
-                {
-                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                    object? oldVal = key.GetValue(valName, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (oldVal != null)
                     {
-                        key.SetValue(kv.Key, Convert.FromBase64String(kv.Value), RegistryValueKind.Binary);
+                        previousRegBackup[valName] = (oldVal, key.GetValueKind(valName));
                     }
                 }
             }
-            else
+
+            try
             {
-                byte[] adlBytes = Convert.FromBase64String(target.AdlBase64);
-                key.SetValue(target.AdlValueName, adlBytes, RegistryValueKind.Binary);
-                if (!string.IsNullOrWhiteSpace(target.LastUidValueName) && !string.IsNullOrWhiteSpace(target.LastUidBase64))
+                // 阶段 3：清理旧键并原子式写入已校验通过的全部新键值
+                foreach (string valName in previousRegBackup.Keys)
                 {
-                    key.SetValue(target.LastUidValueName, Convert.FromBase64String(target.LastUidBase64), RegistryValueKind.Binary);
+                    key.DeleteValue(valName, throwOnMissingValue: false);
                 }
+
+                foreach (var kv in decodedTargetValues)
+                {
+                    key.SetValue(kv.Key, kv.Value, RegistryValueKind.Binary);
+                }
+                key.Flush();
             }
-            key.Flush();
+            catch (Exception writeEx)
+            {
+                // 写入阶段发生任意异常，立即执行注册表补偿回滚
+                bool rolledBack = TryRollbackRegistryValues(key, decodedTargetValues.Keys, previousRegBackup);
+                _logger.Error("AccountVault", $"写入目标账号注册表凭证失败（回滚={(rolledBack ? "成功" : "失败")}）：{writeEx.Message}");
+                return OperationResult.Fail(
+                    $"写入免密凭证失败：{writeEx.Message}（{(rolledBack ? "已自动回滚恢复原账号注册表登录态" : "自动回滚也失败，请重新登录原神")}）",
+                    "VAULT_APPLY_ERR");
+            }
 
             SwapAccountProgressFile(bgiRoot, fromAccountKey, target.AccountKey);
             _logger.Info("AccountVault", $"已切换注册表凭证与独立路线断点 -> {target.Alias} ({target.MaskedUid})");
@@ -221,8 +311,32 @@ public sealed class AccountVaultStore : IAccountVaultStore
         }
         catch (Exception ex)
         {
-            _logger.Error("AccountVault", $"写入目标账号注册表凭证失败：{ex.Message}");
+            _logger.Error("AccountVault", $"打开或操作账号注册表失败：{ex.Message}");
             return OperationResult.Fail($"写入免密凭证失败：{ex.Message}", "VAULT_APPLY_ERR");
+        }
+    }
+
+    private static bool TryRollbackRegistryValues(
+        RegistryKey key,
+        IEnumerable<string> writtenKeys,
+        Dictionary<string, (object Value, RegistryValueKind Kind)> backup)
+    {
+        try
+        {
+            foreach (string k in writtenKeys)
+            {
+                try { key.DeleteValue(k, throwOnMissingValue: false); } catch { }
+            }
+            foreach (var kv in backup)
+            {
+                key.SetValue(kv.Key, kv.Value.Value, kv.Value.Kind);
+            }
+            key.Flush();
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -274,15 +388,24 @@ public sealed class AccountVaultStore : IAccountVaultStore
                 string savePath = Path.Combine(jsDir, $"plan_{SanitizeKey(fromAccountKey)}.json");
                 if (File.Exists(activePlanFile))
                 {
-                    var curPlan = JsonSerializer.Deserialize<FarmPlan>(File.ReadAllText(activePlanFile, Encoding.UTF8));
-                    if (curPlan != null && curPlan.Stages.Count > 0)
+                    string activeRaw = AtomicFileStore.ReadAllTextSharedWithRetry(activePlanFile) ?? File.ReadAllText(activePlanFile, Encoding.UTF8);
+                    var curPlan = JsonSerializer.Deserialize<FarmPlan>(activeRaw);
+                    bool ownerMatches = curPlan != null &&
+                        (string.IsNullOrWhiteSpace(curPlan.OwnerAccountKey) ||
+                         string.Equals(curPlan.OwnerAccountKey, fromAccountKey, StringComparison.OrdinalIgnoreCase));
+
+                    if (curPlan != null && ownerMatches)
                     {
-                        File.Copy(activePlanFile, savePath, overwrite: true);
-                    }
-                    else if (File.Exists(savePath))
-                    {
-                        // Bug-10 修复：当前队列为空时删除旧分号计划防“诈尸”！
-                        try { File.Delete(savePath); } catch { }
+                        if (curPlan.Stages.Count > 0)
+                        {
+                            curPlan.OwnerAccountKey = fromAccountKey;
+                            AtomicFileStore.WriteAllTextAtomic(savePath, JsonSerializer.Serialize(curPlan, AtomicFileStore.PrettyJson));
+                        }
+                        else if (File.Exists(savePath))
+                        {
+                            // 当前队列为空时删除旧分号计划防“诈尸”
+                            try { File.Delete(savePath); } catch { }
+                        }
                     }
                 }
             }
@@ -292,20 +415,35 @@ public sealed class AccountVaultStore : IAccountVaultStore
                 string targetPlanFile = Path.Combine(jsDir, $"plan_{SanitizeKey(toAccountKey)}.json");
                 if (File.Exists(targetPlanFile))
                 {
-                    var loaded = JsonSerializer.Deserialize<FarmPlan>(File.ReadAllText(targetPlanFile, Encoding.UTF8));
+                    string targetRaw = AtomicFileStore.ReadAllTextSharedWithRetry(targetPlanFile) ?? File.ReadAllText(targetPlanFile, Encoding.UTF8);
+                    var loaded = JsonSerializer.Deserialize<FarmPlan>(targetRaw);
                     if (loaded != null && loaded.Stages.Count > 0)
                     {
-                        File.Copy(targetPlanFile, activePlanFile, overwrite: true);
+                        loaded.OwnerAccountKey = toAccountKey;
+                        AtomicFileStore.WriteAllTextAtomic(activePlanFile, JsonSerializer.Serialize(loaded, AtomicFileStore.PrettyJson));
                         return loaded;
                     }
                 }
+
+                // A10 修复：目标账号无历史计划时，显式写入绑定该账号的空计划文件，彻底杜绝离开新号时继承上一号的活动计划！
+                var emptyForTarget = new FarmPlan
+                {
+                    OwnerAccountKey = toAccountKey,
+                    ResumeFromBreakpoint = true,
+                    StandbyOnComplete = true,
+                    Stages = new List<FarmStage>()
+                };
+                AtomicFileStore.WriteAllTextAtomic(activePlanFile, JsonSerializer.Serialize(emptyForTarget, AtomicFileStore.PrettyJson));
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger.Warn("AccountVault", $"切换账号排班计划文件时发生异常：{ex.Message}");
+        }
         return null;
     }
 
-    private static (string SubKey, string AdlName, byte[] AdlBytes, string LastUidName, byte[] LastUidBytes, string DecodedLastUid, Dictionary<string, string> AllBase64Values)? ReadPreferredActiveRegistryCredential()
+    private static (string SubKey, string AdlName, byte[] AdlBytes, string LastUidName, byte[] LastUidBytes, string DecodedLastUid, Dictionary<string, byte[]> AllRawValues)? ReadPreferredActiveRegistryCredential()
     {
         bool intlRunning = Process.GetProcessesByName("GenshinImpact").Length > 0;
         var orderedPaths = intlRunning
@@ -318,21 +456,20 @@ public sealed class AccountVaultStore : IAccountVaultStore
             {
                 using var key = Registry.CurrentUser.OpenSubKey(path, writable: false);
                 if (key == null) continue;
-                var allValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var allValues = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
                 string primaryAdlName = string.Empty;
                 byte[] primaryAdlBytes = Array.Empty<byte>();
                 string primaryLastUidName = string.Empty;
                 byte[] primaryLastUidBytes = Array.Empty<byte>();
                 string decodedUid = string.Empty;
 
-                // V2-Bug-12 修复：完整枚举该子键下全部 MIHOYOSDK_ADL_* 与 __LastUid__* 值，绝不漏存多渠道凭证！
                 foreach (string name in key.GetValueNames())
                 {
                     if (name.StartsWith("MIHOYOSDK_ADL_", StringComparison.OrdinalIgnoreCase))
                     {
                         if (key.GetValue(name) is byte[] b && b.Length >= 16)
                         {
-                            allValues[name] = Convert.ToBase64String(b);
+                            allValues[name] = b;
                             if (string.IsNullOrEmpty(primaryAdlName))
                             {
                                 primaryAdlName = name;
@@ -344,7 +481,7 @@ public sealed class AccountVaultStore : IAccountVaultStore
                     {
                         if (key.GetValue(name) is byte[] b && b.Length > 0)
                         {
-                            allValues[name] = Convert.ToBase64String(b);
+                            allValues[name] = b;
                             if (string.IsNullOrEmpty(primaryLastUidName))
                             {
                                 primaryLastUidName = name;
@@ -361,6 +498,34 @@ public sealed class AccountVaultStore : IAccountVaultStore
             catch { }
         }
         return null;
+    }
+
+    private string ProtectAndVerifyBytes(byte[] plainBytes)
+    {
+        string protectedStr = _protector.ProtectBytes(plainBytes);
+        if (!_protector.TryUnprotectBytes(protectedStr, out byte[] verified, out _) ||
+            !plainBytes.SequenceEqual(verified))
+        {
+            throw new InvalidOperationException("DPAPI 加密往返自校验失败");
+        }
+        return protectedStr;
+    }
+
+    private List<SavedAccountProfile> CloneProfilesLocked()
+    {
+        return _profiles.Select(p => new SavedAccountProfile
+        {
+            AccountKey = p.AccountKey,
+            Uid = p.Uid,
+            Alias = p.Alias,
+            RegistrySubKey = p.RegistrySubKey,
+            RegistryBase64Values = new Dictionary<string, string>(p.RegistryBase64Values ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase),
+            AdlValueName = p.AdlValueName,
+            AdlBase64 = p.AdlBase64,
+            LastUidValueName = p.LastUidValueName,
+            LastUidBase64 = p.LastUidBase64,
+            SavedAt = p.SavedAt
+        }).ToList();
     }
 
     public static string ExtractUidFromBytes(byte[] bytes)
@@ -380,10 +545,13 @@ public sealed class AccountVaultStore : IAccountVaultStore
 
     private void Load()
     {
+        bool migratedAny = false;
+        bool migrationFailed = false;
         try
         {
             if (!File.Exists(_vaultFilePath)) return;
-            var f = JsonSerializer.Deserialize<VaultFile>(File.ReadAllText(_vaultFilePath, Encoding.UTF8));
+            string rawJson = AtomicFileStore.ReadAllTextSharedWithRetry(_vaultFilePath) ?? File.ReadAllText(_vaultFilePath, Encoding.UTF8);
+            var f = JsonSerializer.Deserialize<VaultFile>(rawJson);
             if (f?.Profiles != null)
             {
                 foreach (var p in f.Profiles)
@@ -403,19 +571,92 @@ public sealed class AccountVaultStore : IAccountVaultStore
                         if (!string.IsNullOrWhiteSpace(p.LastUidValueName) && !string.IsNullOrWhiteSpace(p.LastUidBase64))
                             p.RegistryBase64Values[p.LastUidValueName] = p.LastUidBase64;
                     }
+
+                    // 自动将旧版未加密 Base64 升级为 Windows DPAPI 加密（先往返验证无损再标记落盘）
+                    if (TryMigrateProfileToProtected(p, out bool profMigrated))
+                    {
+                        if (profMigrated) migratedAny = true;
+                    }
+                    else
+                    {
+                        migrationFailed = true;
+                    }
+
                     _profiles.Add(p);
                 }
             }
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger.Warn("AccountVault", $"加载账号保险箱失败：{ex.Message}");
+            return;
+        }
+
+        if (migratedAny && !migrationFailed)
+        {
+            var saveRes = SaveInternal();
+            if (saveRes.Ok)
+            {
+                _logger.Info("AccountVault", $"已将旧版免密保险箱安全升级为 Windows DPAPI 加密存储（共 {_profiles.Count} 个账号）");
+            }
+            else
+            {
+                _logger.Warn("AccountVault", $"免密保险箱加密迁移写盘失败，原文件已保留：{saveRes.Message}");
+            }
+        }
     }
 
-    private void SaveInternal()
+    private bool TryMigrateProfileToProtected(SavedAccountProfile p, out bool changed)
+    {
+        changed = false;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(p.AdlBase64) && !_protector.IsProtectedValue(p.AdlBase64))
+            {
+                if (!_protector.TryUnprotectBytes(p.AdlBase64, out byte[] raw, out _)) return false;
+                p.AdlBase64 = ProtectAndVerifyBytes(raw);
+                changed = true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(p.LastUidBase64) && !_protector.IsProtectedValue(p.LastUidBase64))
+            {
+                if (!_protector.TryUnprotectBytes(p.LastUidBase64, out byte[] raw, out _)) return false;
+                p.LastUidBase64 = ProtectAndVerifyBytes(raw);
+                changed = true;
+            }
+
+            if (p.RegistryBase64Values != null && p.RegistryBase64Values.Count > 0)
+            {
+                foreach (string key in p.RegistryBase64Values.Keys.ToList())
+                {
+                    string val = p.RegistryBase64Values[key];
+                    if (string.IsNullOrWhiteSpace(val) || _protector.IsProtectedValue(val)) continue;
+                    if (!_protector.TryUnprotectBytes(val, out byte[] raw, out _)) return false;
+                    p.RegistryBase64Values[key] = ProtectAndVerifyBytes(raw);
+                    changed = true;
+                }
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.Warn("AccountVault", $"迁移账号 {p.MaskedUid} 的旧凭证加密失败：{ex.Message}");
+            return false;
+        }
+    }
+
+    private OperationResult SaveInternal()
     {
         try
         {
-            AtomicFileStore.WriteAllTextAtomic(_vaultFilePath, JsonSerializer.Serialize(new VaultFile { Profiles = _profiles }, AtomicFileStore.PrettyJson));
+            string json = JsonSerializer.Serialize(new VaultFile { FormatVersion = 2, Profiles = _profiles }, AtomicFileStore.PrettyJson);
+            AtomicFileStore.WriteAllTextAtomic(_vaultFilePath, json);
+            return OperationResult.Success("账号保险箱已持久化");
         }
-        catch { }
+        catch (Exception ex)
+        {
+            _logger.Error("AccountVault", $"持久化账号保险箱失败：{ex.Message}");
+            return OperationResult.Fail($"保存免密保险箱失败：{ex.Message}", "VAULT_SAVE_ERR");
+        }
     }
 }

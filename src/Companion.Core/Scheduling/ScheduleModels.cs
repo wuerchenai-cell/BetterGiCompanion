@@ -5,6 +5,14 @@ using System.Linq;
 namespace Companion.Core.Scheduling;
 
 /// <summary>
+/// 跨层共享调度常量（避免在多个类散落硬编码配置组名称）
+/// </summary>
+public static class ScheduleConstants
+{
+    public const string SchedulerGroupName = "定时分段排班";
+}
+
+/// <summary>
 /// 排班阶段任务类型（涵盖地图追踪、原生含JS配置组、独立JS脚本、参数化秘境/地脉/首领/幽境危战与历练点）
 /// </summary>
 public static class FarmTaskKinds
@@ -26,12 +34,20 @@ public static class FarmTaskKinds
 /// </summary>
 public sealed class FarmStage
 {
+    /// <summary>每个排班阶段的稳定唯一标识（用于精确删除、状态跟踪与跨端去重，避免按动态索引误删）</summary>
+    public string StageId { get; set; } = Guid.NewGuid().ToString("N")[..12];
+    /// <summary>关联的跨端任务操作号（与 TrackedOperationRecord.OperationId 对齐，供 JS 回执与目标结果反查）</summary>
+    public string OperationId { get; set; } = string.Empty;
     public string GroupName { get; set; } = string.Empty;
     public string SourceKey { get; set; } = string.Empty;
     public int DurationMinutes { get; set; } = 0;
     public string TargetItemName { get; set; } = string.Empty;
     public int TargetItemCount { get; set; } = 0;
+    /// <summary>目标判定模式："delta"(再采 N 个，默认) | "stock"(背包凑到 N 个) | "runs"(执行 N 次) | "routes"(跑完路线)</summary>
+    public string GoalMode { get; set; } = "delta";
     public string PartyName { get; set; } = string.Empty;
+    /// <summary>换队是否为本阶段硬前置（为 true 时换队失败即暂停本阶段，避免错队空跑或送死）</summary>
+    public bool RequirePartySwitch { get; set; } = false;
     public int RouteCount { get; set; }
     public string TaskKind { get; set; } = FarmTaskKinds.Pathing;
     public string SoloTaskName { get; set; } = string.Empty;
@@ -39,8 +55,12 @@ public sealed class FarmStage
     /// <summary>是否对该阶段显式启用草神扫码背包净增校准</summary>
     public bool EnableBagSync { get; set; } = false;
 
-    // ==================== V9 参数化秘境 / 地脉 / 首领 / JS 脚本扩展字段 ====================
+    // ==================== V9/V11 参数化秘境 / 地脉 / 首领 / JS 脚本扩展字段 ====================
     public string DomainName { get; set; } = string.Empty;
+    /// <summary>指定秘境时是否强制要求宿主支持参数化秘境接口（默认 true，严禁老宿主无声降级为通用 AutoDomain 烧错本树脂！）</summary>
+    public bool RequireExactDomain { get; set; } = true;
+    /// <summary>仅当玩家显式同意「按 BetterGI 当前界面设置运行」时才允许降级通用秘境</summary>
+    public bool AllowGenericDomainFallback { get; set; } = false;
     /// <summary>轮次上限（0 = 自动刷至原粹与浓缩树脂耗尽）</summary>
     public int RoundCount { get; set; } = 0;
     public int SundaySelectedValue { get; set; } = 0;
@@ -86,6 +106,8 @@ public sealed class FarmStage
 /// </summary>
 public sealed class FarmPlan
 {
+    /// <summary>计划所属账号键（用于换号存档校验与防跨号串档，空字符串兼容旧版文件）</summary>
+    public string OwnerAccountKey { get; set; } = string.Empty;
     public bool ResumeFromBreakpoint { get; set; } = true;
     public bool StandbyOnComplete { get; set; } = true;
     /// <summary>是否允许对含草神扫码（nahida_collect）的采集路线自动通过背包前后差值补录真实数量</summary>
@@ -179,8 +201,13 @@ public sealed record ScriptGroupStrategyInfo(
 public sealed class SchedulerRuntimeState
 {
     public string UpdatedAt { get; set; } = string.Empty;
+    public long UpdatedAtUtcMs { get; set; }
+    public string EngineRunId { get; set; } = string.Empty;
+    public string QueueGeneration { get; set; } = string.Empty;
+    public string OwnerAccountKey { get; set; } = string.Empty;
     public string Mode { get; set; } = string.Empty;
     public string ActiveGroup { get; set; } = string.Empty;
+    public string ActiveStageId { get; set; } = string.Empty;
     public string ActiveTaskKind { get; set; } = "pathing";
     public bool ActiveIsInterrupt { get; set; }
     public int ActiveDone { get; set; }
@@ -192,10 +219,49 @@ public sealed class SchedulerRuntimeState
     public string SuspendedSummary { get; set; } = string.Empty;
     public List<string> SuspendedStack { get; set; } = new();
     public List<string> QueuedGroups { get; set; } = new();
+    public List<string> QueuedStageIds { get; set; } = new();
     public List<string> ActiveTriggers { get; set; } = new();
     public bool StandbyOnComplete { get; set; } = true;
     public long LastHandledCmdSeq { get; set; }
+    public List<CommandAckRecord> RecentCommandAcks { get; set; } = new();
+    public List<GoalResultRecord> RecentGoalResults { get; set; } = new();
     public int EngineVersion { get; set; }
+}
+
+/// <summary>
+/// 调度引擎对每条命令的执行回执（区分已应用、失败、被拒绝、已取代、无操作，并绑定队列代际与操作号）
+/// </summary>
+public sealed class CommandAckRecord
+{
+    public string QueueGeneration { get; set; } = string.Empty;
+    public string OperationId { get; set; } = string.Empty;
+    public string StageId { get; set; } = string.Empty;
+    public long Seq { get; set; }
+    public string Type { get; set; } = string.Empty;
+    public string Status { get; set; } = string.Empty; // "applied" | "failed" | "rejected" | "noop" | "superseded"
+    public string Reason { get; set; } = string.Empty;
+    public string ObservedValue { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// 调度引擎对玩家目标的独立可核验结果（与“路线是否跑完”严格区分：achieved / partial / unverified / failed / cancelled）
+/// </summary>
+public sealed class GoalResultRecord
+{
+    public string OperationId { get; set; } = string.Empty;
+    public string StageId { get; set; } = string.Empty;
+    public string GroupName { get; set; } = string.Empty;
+    public string ItemName { get; set; } = string.Empty;
+    public string GoalMode { get; set; } = "delta"; // delta | stock | runs | routes
+    public string Status { get; set; } = string.Empty; // achieved | partial | unverified | failed | cancelled
+    public int? BaselineCount { get; set; }
+    public int? FinalCount { get; set; }
+    public int? GainedCount { get; set; }
+    public int GoalCount { get; set; }
+    public int CompletedRuns { get; set; }
+    public int PlannedRuns { get; set; }
+    public string Reason { get; set; } = string.Empty;
+    public long UpdatedAtUtcMs { get; set; }
 }
 
 /// <summary>
@@ -206,7 +272,11 @@ public sealed record PendingEngineCommand(
     string Type,
     string Summary,
     string CreatedAt,
-    IReadOnlyList<string> StageNames);
+    IReadOnlyList<string> StageNames,
+    string TargetStageId = "",
+    int TargetQueueIndex = -1,
+    string QueueGeneration = "",
+    string OperationId = "");
 
 /// <summary>
 /// 场景化一键工作流预设定义（如武器升级魔矿一条龙、清体力速刷等）
@@ -377,24 +447,51 @@ public static class NahidaBagSyncAdvisor
     }
 
     /// <summary>
-    /// 扫描阶段对应的路线 JSON 是否包含 BetterGI 纳西妲扫码动作（"nahida_collect"），命中首条立即返回 true。
+    /// 可由基础设施层在启动时注入的路线文件读取器：(bgiRoot, relativeRoutePath) => fileTextOrNull。
+    /// Core 层本身不直接调用 System.IO.File / Directory，确保纯领域模型零磁盘 IO 依赖（F01）。
     /// </summary>
-    public static bool RoutesContainNahidaCollect(string? bgiRoot, IEnumerable<string>? routes)
+    public static Func<string, string, string?>? RouteContentReader { get; set; }
+
+    /// <summary>
+    /// 纯内存检查：判定路线文本集合是否包含 BetterGI 纳西妲扫码动作（"nahida_collect"）。
+    /// </summary>
+    public static bool RoutesContainNahidaCollect(IEnumerable<string>? routeJsonContents)
+    {
+        if (routeJsonContents == null) return false;
+        foreach (string content in routeJsonContents)
+        {
+            if (!string.IsNullOrWhiteSpace(content) &&
+                content.Contains("nahida_collect", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 通过注入的路线内容读取器扫描阶段路线是否包含 BetterGI 纳西妲扫码动作（"nahida_collect"），命中首条立即返回 true。
+    /// </summary>
+    public static bool RoutesContainNahidaCollect(
+        string? bgiRoot,
+        IEnumerable<string>? routes,
+        Func<string, string, string?>? routeContentReader = null)
     {
         if (string.IsNullOrWhiteSpace(bgiRoot) || routes == null) return false;
-        string autoPathingRoot = System.IO.Path.Combine(bgiRoot, "User", "AutoPathing");
-        if (!System.IO.Directory.Exists(autoPathingRoot)) return false;
+        var reader = routeContentReader ?? RouteContentReader;
+        if (reader == null) return false;
 
         foreach (string rel in routes)
         {
             if (string.IsNullOrWhiteSpace(rel)) continue;
             try
             {
-                string fullPath = System.IO.Path.Combine(autoPathingRoot, rel.Replace('/', System.IO.Path.DirectorySeparatorChar));
-                if (!System.IO.File.Exists(fullPath)) continue;
-                string content = System.IO.File.ReadAllText(fullPath, System.Text.Encoding.UTF8);
-                if (content.Contains("nahida_collect", StringComparison.OrdinalIgnoreCase))
+                string? content = reader(bgiRoot, rel);
+                if (!string.IsNullOrWhiteSpace(content) &&
+                    content.Contains("nahida_collect", StringComparison.OrdinalIgnoreCase))
+                {
                     return true;
+                }
             }
             catch
             {
@@ -412,13 +509,14 @@ public static class NahidaBagSyncAdvisor
         FarmStage? stage,
         IEnumerable<string>? routes,
         bool enableBagSync,
-        string? detectedPartyMembers = null)
+        string? detectedPartyMembers = null,
+        Func<string, string, string?>? routeContentReader = null)
     {
         if (!enableBagSync || stage == null) return string.Empty;
         string kind = string.IsNullOrWhiteSpace(stage.TaskKind) ? FarmTaskKinds.Pathing : stage.TaskKind.Trim().ToLowerInvariant();
         if (kind != FarmTaskKinds.Pathing) return string.Empty;
 
-        bool routeHasNahida = RoutesContainNahidaCollect(bgiRoot, routes);
+        bool routeHasNahida = RoutesContainNahidaCollect(bgiRoot, routes, routeContentReader);
         bool partyPlantMatch = HasNahidaInParty(detectedPartyMembers) && IsPlantCollectStage(stage);
         if (!stage.EnableBagSync && !routeHasNahida && !partyPlantMatch)
             return string.Empty;
@@ -428,7 +526,7 @@ public static class NahidaBagSyncAdvisor
             : ExtractCleanItemName(stage.GroupName);
 
         if (string.IsNullOrWhiteSpace(rawName)) return string.Empty;
-        if (rawName is "定时分段排班" or "一条龙" or "锄地" or "全收集" or "怪物" or "矿物")
+        if (rawName is ScheduleConstants.SchedulerGroupName or "一条龙" or "锄地" or "全收集" or "怪物" or "矿物")
             return string.Empty;
 
         return rawName;
@@ -510,7 +608,8 @@ public static class StagePartyResolver
         if (text.Contains("地方特产", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("食材", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("采集", StringComparison.OrdinalIgnoreCase) ||
-            NahidaBagSyncAdvisor.IsPlantCollectStage(stage))
+            NahidaBagSyncAdvisor.IsPlantCollectStage(stage) ||
+            CharacterMaterialCatalog.All.Any(c => string.Equals(c.Specialty, stage.GroupName, StringComparison.OrdinalIgnoreCase)))
         {
             return StageRole.Gather;
         }

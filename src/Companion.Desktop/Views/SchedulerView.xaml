@@ -164,7 +164,7 @@
                             <ui:Button Appearance="Secondary" Margin="0,0,8,0" Padding="12,7" Command="{Binding AddSelectedToPlanCommand}">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <ui:SymbolIcon Symbol="Add20" FontSize="13" Margin="0,0,4,0" />
-                                    <TextBlock Text="加入队列" FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="{Binding AddQueueButtonText}" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </ui:Button>
                             <ui:Button Appearance="Secondary" Padding="12,7" Command="{Binding InterruptWithSelectedCommand}" ToolTip="暂停当前任务并插队执行，完成后自动恢复原任务">
@@ -177,130 +177,157 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 第 2 步：引擎实时状态（与 QQ 同步）+ 编排执行队列并启动 -->
+                <!-- 第 2 步：统一执行队列（热态下手机与电脑合一实时同步，空闲态直接作为待启动排班列表，不再分两个队列显示！） -->
                 <Border Grid.Column="2" Style="{StaticResource StudioCardBorder}">
                     <DockPanel>
-                        <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                            <!-- 引擎实时运行与排队（0 延迟同步手机 QQ 排队/插队/撤回！） -->
-                            <Border Visibility="{Binding HasLiveEnginePanel, Converter={StaticResource BoolToVis}}"
-                                    Background="#141923" BorderBrush="#263144" BorderThickness="1"
-                                    CornerRadius="7" Padding="9,7" Margin="0,0,0,10">
+                        <!-- 统一顶部标题与操作栏 -->
+                        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
+                                <!-- 实时同步队列快捷按钮 -->
+                                <ui:Button Visibility="{Binding HasLivePendingCommands, Converter={StaticResource BoolToVis}}"
+                                           Appearance="Secondary" Padding="7,3" Margin="0,0,5,0"
+                                           Command="{Binding UndoLastPendingEngineCommandCommand}">
+                                    <TextBlock Text="撤回待生效" FontSize="11" />
+                                </ui:Button>
+                                <ui:Button Visibility="{Binding ShowLiveQueueMainView, Converter={StaticResource BoolToVis}}"
+                                           Appearance="Secondary" Padding="7,3" Margin="0,0,5,0"
+                                           Command="{Binding ClearLiveQueueCommand}">
+                                    <TextBlock Text="清空排队" FontSize="11" />
+                                </ui:Button>
+                                <!-- 草稿编辑模式快捷按钮 -->
+                                <ui:Button Visibility="{Binding ShowDraftQueueMainView, Converter={StaticResource BoolToVis}}"
+                                           Appearance="Secondary" Padding="8,3" Margin="0,0,5,0"
+                                           Command="{Binding ReloadPlanFromDiskCommand}" ToolTip="同步最新已派发计划">
+                                    <TextBlock Text="同步最新" FontSize="11" />
+                                </ui:Button>
+                                <ui:Button Visibility="{Binding ShowDraftQueueMainView, Converter={StaticResource BoolToVis}}"
+                                           Appearance="Secondary" Padding="8,3" Margin="0,0,5,0"
+                                           Command="{Binding ClearPlannedStagesCommand}">
+                                    <TextBlock Text="清空" FontSize="11" />
+                                </ui:Button>
+                                <!-- 仅引擎热态时提供按需切换“重编新排班 / 返回实时队列” -->
+                                <ui:Button Visibility="{Binding IsLiveUnifiedQueueMode, Converter={StaticResource BoolToVis}}"
+                                           Appearance="Secondary" Padding="8,3"
+                                           Command="{Binding ToggleDraftEditorWhileLiveCommand}">
+                                    <TextBlock Text="{Binding ToggleDraftModeButtonText}" FontSize="11" />
+                                </ui:Button>
+                            </StackPanel>
+                            <TextBlock Text="{Binding UnifiedQueueSectionTitle}" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+
+                        <!-- 视图 A：引擎热态下的单一统一实时队列（电脑与手机 QQ 同源同列表） -->
+                        <DockPanel Visibility="{Binding ShowLiveQueueMainView, Converter={StaticResource BoolToVis}}">
+                            <Border DockPanel.Dock="Top" Background="#141923" BorderBrush="#263144" BorderThickness="1"
+                                    CornerRadius="7" Padding="10,8" Margin="0,0,0,10">
                                 <StackPanel>
-                                    <DockPanel Margin="0,0,0,4">
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                            <ui:Button Visibility="{Binding HasLivePendingCommands, Converter={StaticResource BoolToVis}}"
-                                                       Appearance="Secondary" Padding="7,1.5" Margin="0,0,4,0"
-                                                       Command="{Binding UndoLastPendingEngineCommandCommand}">
-                                                <TextBlock Text="撤回待生效" FontSize="10.5" />
-                                            </ui:Button>
-                                            <ui:Button Visibility="{Binding HasLiveQueueItems, Converter={StaticResource BoolToVis}}"
-                                                       Appearance="Secondary" Padding="7,1.5"
-                                                       Command="{Binding ClearLiveQueueCommand}">
-                                                <TextBlock Text="清空排队" FontSize="10.5" />
-                                            </ui:Button>
-                                        </StackPanel>
-                                        <TextBlock Text="引擎实时队列（与 QQ 同步）" Foreground="#93C5FD" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    </DockPanel>
-
-                                    <TextBlock Text="{Binding LiveActiveTaskSummary}" Foreground="#E5E9F0" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-
+                                    <TextBlock Text="{Binding LiveActiveTaskSummary}" Foreground="#93C5FD" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                     <TextBlock Visibility="{Binding HasLiveSuspendedStack, Converter={StaticResource BoolToVis}}"
-                                               Text="{Binding LiveSuspendedText, StringFormat=冻结原任务：{0}}"
-                                               Foreground="#FBBF24" FontSize="10.5" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
-
-                                    <ItemsControl Visibility="{Binding HasLiveQueueItems, Converter={StaticResource BoolToVis}}"
-                                                  ItemsSource="{Binding LiveQueuedItems}" Margin="0,5,0,0">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <WrapPanel />
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Border Background="#1B263B" BorderBrush="#2F466E" BorderThickness="1"
-                                                        CornerRadius="4" Padding="6,2" Margin="0,0,5,4">
-                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                        <TextBlock Text="{Binding DisplayIndex}" Foreground="#60A5FA" FontSize="10" FontWeight="SemiBold" Margin="0,0,3,0" />
-                                                        <TextBlock Text="{Binding GroupName}" Foreground="#E5E9F0" FontSize="11" />
-                                                        <ui:Button Appearance="Transparent" Padding="3,0" Margin="3,0,0,0" ToolTip="移除"
-                                                                   Command="{Binding DataContext.RemoveLiveQueueItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                                   CommandParameter="{Binding}">
-                                                            <ui:SymbolIcon Symbol="Dismiss16" FontSize="9.5" Foreground="#9AA3B2" />
-                                                        </ui:Button>
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-
-                                    <ItemsControl Visibility="{Binding HasLivePendingCommands, Converter={StaticResource BoolToVis}}"
-                                                  ItemsSource="{Binding LivePendingCommands}" Margin="0,4,0,0">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding Summary, StringFormat=⏳ 待生效：{0}}"
-                                                           Foreground="#38BDF8" FontSize="10.5" TextTrimming="CharacterEllipsis" Margin="0,1,0,0" />
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
+                                               Text="{Binding LiveSuspendedText, StringFormat=⚡ 已冻结原任务：{0}}"
+                                               Foreground="#FBBF24" FontSize="11" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
                             </Border>
 
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0">
-                                    <ui:Button Appearance="Secondary" Padding="8,3" Margin="0,0,5,0" Command="{Binding ReloadPlanFromDiskCommand}" ToolTip="同步最新已派发计划">
-                                        <TextBlock Text="同步最新" FontSize="11" />
-                                    </ui:Button>
-                                    <ui:Button Appearance="Secondary" Padding="9,3" Command="{Binding ClearPlannedStagesCommand}">
-                                        <TextBlock Text="清空草稿" FontSize="11" />
-                                    </ui:Button>
-                                </StackPanel>
-                                <TextBlock Text="2. 排班执行队列" Style="{StaticResource StudioSectionTitleText}" Margin="0" VerticalAlignment="Center" />
-                            </DockPanel>
-                        </StackPanel>
+                            <!-- 待生效热指令区（电脑或手机刚发出、等待当前路线收尾接单） -->
+                            <Border DockPanel.Dock="Bottom" Visibility="{Binding HasLivePendingCommands, Converter={StaticResource BoolToVis}}"
+                                    Background="#132030" BorderBrush="#254266" BorderThickness="1"
+                                    CornerRadius="6" Padding="9,7" Margin="0,10,0,0">
+                                <ItemsControl ItemsSource="{Binding LivePendingCommands}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding Summary, StringFormat=⏳ 待引擎接单：{0}}"
+                                                       Foreground="#38BDF8" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,1,0,1" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </Border>
 
-                        <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="从断点续跑" IsChecked="{Binding ResumeFromBreakpoint}" Margin="0,0,8,0" />
-                                <ToggleButton Style="{StaticResource CompactToggleChip}" Content="完成后待命" IsChecked="{Binding StandbyOnComplete}" />
+                            <!-- 统一排队大列表（含手机 QQ 与电脑「加入当前队列」的全部后续排队项） -->
+                            <Grid MinHeight="270">
+                                <ListBox Style="{StaticResource CompactListBox}" MaxHeight="330"
+                                         Visibility="{Binding HasLiveQueueItems, Converter={StaticResource BoolToVis}}"
+                                         ItemsSource="{Binding LiveQueuedItems}">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <DockPanel>
+                                                <ui:Button DockPanel.Dock="Right" Appearance="Secondary" Padding="6,2" ToolTip="从统一队列中移除该项"
+                                                           Command="{Binding DataContext.RemoveLiveQueueItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                           CommandParameter="{Binding}">
+                                                    <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" />
+                                                </ui:Button>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                    <Border Background="#1B263B" BorderBrush="#2F466E" BorderThickness="1"
+                                                            CornerRadius="4" Padding="6,1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding DisplayIndex}" Foreground="#60A5FA" FontSize="11" FontWeight="SemiBold" />
+                                                    </Border>
+                                                    <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+
+                                <Border Visibility="{Binding ShowLiveQueueEmptyHint, Converter={StaticResource BoolToVis}}"
+                                        Background="#131720" BorderBrush="#242A36" BorderThickness="1" CornerRadius="7" Padding="16">
+                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock Text="当前没有后续排队项" Foreground="#CBD5E1" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                                        <TextBlock Text="在左侧选目标点「加入当前队列」，或在手机 QQ 发「排队 xxx」，都会实时同步到这同一个队列中。"
+                                                   Foreground="#7C8596" FontSize="11" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,0" MaxWidth="260" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </DockPanel>
+
+                        <!-- 视图 B：空闲态排班队列（或热态下主动切换「重编新排班」） -->
+                        <DockPanel Visibility="{Binding ShowDraftQueueMainView, Converter={StaticResource BoolToVis}}">
+                            <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <ToggleButton Style="{StaticResource CompactToggleChip}" Content="从断点续跑" IsChecked="{Binding ResumeFromBreakpoint}" Margin="0,0,8,0" />
+                                    <ToggleButton Style="{StaticResource CompactToggleChip}" Content="完成后待命" IsChecked="{Binding StandbyOnComplete}" />
+                                </StackPanel>
+
+                                <DockPanel Margin="0,0,0,10">
+                                    <TextBlock DockPanel.Dock="Left" Text="全达标后接力原生组：" Foreground="#9AA3B2" FontSize="11" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <ComboBox ItemsSource="{Binding AvailableFollowUpTargets}" SelectedItem="{Binding SelectedFollowUpNativeTarget}" />
+                                </DockPanel>
+
+                                <ui:Button Appearance="Primary" HorizontalAlignment="Stretch" Padding="14,8" Command="{Binding StartPlannedScheduleCommand}">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <ui:SymbolIcon Symbol="Play20" FontSize="13" Margin="0,0,6,0" />
+                                        <TextBlock Text="启动排班队列" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ui:Button>
                             </StackPanel>
 
-                            <ui:Button Appearance="Primary" HorizontalAlignment="Stretch" Padding="14,8" Command="{Binding StartPlannedScheduleCommand}">
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                                    <ui:SymbolIcon Symbol="Play20" FontSize="13" Margin="0,0,6,0" />
-                                    <TextBlock Text="启动排班队列" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </ui:Button>
-                        </StackPanel>
-
-                        <ListBox Style="{StaticResource CompactListBox}" MinHeight="270" MaxHeight="310" ItemsSource="{Binding PlannedStages}">
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <DockPanel>
-                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                            <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="上移"
-                                                       Command="{Binding DataContext.MoveStageUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                       CommandParameter="{Binding}">
-                                                <ui:SymbolIcon Symbol="ChevronUp16" FontSize="11" />
-                                            </ui:Button>
-                                            <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="下移"
-                                                       Command="{Binding DataContext.MoveStageDownCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                       CommandParameter="{Binding}">
-                                                <ui:SymbolIcon Symbol="ChevronDown16" FontSize="11" />
-                                            </ui:Button>
-                                            <ui:Button Appearance="Secondary" Padding="5,2" ToolTip="移除"
-                                                       Command="{Binding DataContext.RemoveStageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                       CommandParameter="{Binding}">
-                                                <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" />
-                                            </ui:Button>
-                                        </StackPanel>
-                                        <StackPanel Margin="0,0,8,0">
-                                            <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Text="{Binding StageMetaDisplay}" Foreground="#9AA3B2" FontSize="10.5" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </DockPanel>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
+                            <ListBox Style="{StaticResource CompactListBox}" MinHeight="260" MaxHeight="310" ItemsSource="{Binding PlannedStages}">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel>
+                                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="上移"
+                                                           Command="{Binding DataContext.MoveStageUpCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                           CommandParameter="{Binding}">
+                                                    <ui:SymbolIcon Symbol="ChevronUp16" FontSize="11" />
+                                                </ui:Button>
+                                                <ui:Button Appearance="Secondary" Padding="5,2" Margin="0,0,3,0" ToolTip="下移"
+                                                           Command="{Binding DataContext.MoveStageDownCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                           CommandParameter="{Binding}">
+                                                    <ui:SymbolIcon Symbol="ChevronDown16" FontSize="11" />
+                                                </ui:Button>
+                                                <ui:Button Appearance="Secondary" Padding="5,2" ToolTip="移除"
+                                                           Command="{Binding DataContext.RemoveStageCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                           CommandParameter="{Binding}">
+                                                    <ui:SymbolIcon Symbol="Dismiss16" FontSize="11" />
+                                                </ui:Button>
+                                            </StackPanel>
+                                            <StackPanel Margin="0,0,8,0">
+                                                <TextBlock Text="{Binding GroupName}" Foreground="#ECEFF4" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Text="{Binding StageMetaDisplay}" Foreground="#9AA3B2" FontSize="10.5" TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </DockPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
                     </DockPanel>
                 </Border>
             </Grid>

@@ -11,6 +11,7 @@ using CommunityToolkit.Mvvm.Input;
 using Companion.Application.Orchestration;
 using Companion.Core.Contracts;
 using Companion.Core.Knowledge;
+using Companion.Core.Operations;
 using Companion.Core.Scheduling;
 
 namespace Companion.Desktop.ViewModels;
@@ -31,6 +32,9 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private bool _planLoadedOnce;
     private DateTime _lastLoadedPlanWriteUtc = DateTime.MinValue;
     private bool _hasLocalDraftEdits;
+    // 跨端 05：分账号草稿隔离，切号时先封存旧号草稿再恢复目标号草稿，绝不把 A 号未发送草稿混到 B 号！
+    private readonly Dictionary<string, List<FarmStage>> _draftsByAccount = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, bool> _dirtyByAccount = new(StringComparer.OrdinalIgnoreCase);
     private string _lastPrefFp = string.Empty;
     private string _lastLiveQueueFp = string.Empty;
     private string _lastPendingCmdFp = string.Empty;
@@ -43,6 +47,9 @@ public sealed partial class SchedulerViewModel : ObservableObject
     [ObservableProperty] private string _stagePartyName = string.Empty;
     [ObservableProperty] private bool _resumeFromBreakpoint = true;
     [ObservableProperty] private bool _standbyOnComplete = true;
+    /// <summary>跨端 11 桌面受控原生接力：留空或「不接力」时关闭；选择某原生含 JS 配置组后仅当全阶段达标自动接力！</summary>
+    [ObservableProperty] private string _selectedFollowUpNativeTarget = "不接力";
+    public ObservableCollection<string> AvailableFollowUpTargets { get; } = new() { "不接力" };
 
     [ObservableProperty] private ScriptGroupStrategyInfo? _selectedStrategyGroup;
     [ObservableProperty] private string _selectedCombatStrategyName = "根据队伍自动选择";
@@ -112,11 +119,49 @@ public sealed partial class SchedulerViewModel : ObservableObject
 
     // 当前引擎实时执行与排队白盒状态（0 延迟同步 QQ 远程指令与 BetterGI 运行态！）
     [ObservableProperty] private bool _hasLiveEnginePanel;
+    [ObservableProperty] private bool _isLiveUnifiedQueueMode;
+    [ObservableProperty] private bool _showDraftEditorWhileLive;
     [ObservableProperty] private string _liveActiveTaskSummary = string.Empty;
     [ObservableProperty] private bool _hasLiveQueueItems;
     [ObservableProperty] private bool _hasLivePendingCommands;
     [ObservableProperty] private bool _hasLiveSuspendedStack;
     [ObservableProperty] private string _liveSuspendedText = string.Empty;
+
+    /// <summary>电脑与手机合并为单一队列：引擎热态默认直接展示实时同步队列，彻底消除双队列分裂</summary>
+    public bool ShowLiveQueueMainView => IsLiveUnifiedQueueMode && !ShowDraftEditorWhileLive;
+    public bool ShowDraftQueueMainView => !IsLiveUnifiedQueueMode || ShowDraftEditorWhileLive;
+    public bool ShowLiveQueueEmptyHint => ShowLiveQueueMainView && !HasLiveQueueItems && !HasLivePendingCommands;
+    public string UnifiedQueueSectionTitle => ShowLiveQueueMainView
+        ? "2. 统一执行队列（手机与电脑同步）"
+        : (IsLiveUnifiedQueueMode ? "2. 重编新排班（启动后替换当前队列）" : "2. 排班执行队列");
+    public string AddQueueButtonText => ShowLiveQueueMainView ? "加入当前队列" : "加入队列";
+    public string ToggleDraftModeButtonText => ShowDraftEditorWhileLive ? "返回实时队列" : "重编新排班";
+
+    partial void OnIsLiveUnifiedQueueModeChanged(bool value)
+    {
+        if (!value) ShowDraftEditorWhileLive = false;
+        RaiseUnifiedQueueViewProps();
+    }
+
+    partial void OnShowDraftEditorWhileLiveChanged(bool value) => RaiseUnifiedQueueViewProps();
+    partial void OnHasLiveQueueItemsChanged(bool value) => OnPropertyChanged(nameof(ShowLiveQueueEmptyHint));
+    partial void OnHasLivePendingCommandsChanged(bool value) => OnPropertyChanged(nameof(ShowLiveQueueEmptyHint));
+
+    private void RaiseUnifiedQueueViewProps()
+    {
+        OnPropertyChanged(nameof(ShowLiveQueueMainView));
+        OnPropertyChanged(nameof(ShowDraftQueueMainView));
+        OnPropertyChanged(nameof(ShowLiveQueueEmptyHint));
+        OnPropertyChanged(nameof(UnifiedQueueSectionTitle));
+        OnPropertyChanged(nameof(AddQueueButtonText));
+        OnPropertyChanged(nameof(ToggleDraftModeButtonText));
+    }
+
+    [RelayCommand]
+    private void ToggleDraftEditorWhileLive()
+    {
+        ShowDraftEditorWhileLive = !ShowDraftEditorWhileLive;
+    }
 
     public ObservableCollection<TargetOption> FilteredTargets { get; } = new();
     public ObservableCollection<FarmStage> PlannedStages { get; } = new();
@@ -139,6 +184,22 @@ public sealed partial class SchedulerViewModel : ObservableObject
         _scriptSync = scriptSync;
         _settings = settings;
         _bgiRootResolver = bgiRootResolver;
+
+        // 跨端 10：订阅目录变更，同步脚本库或建组后自动刷新目标清单与策略列表
+        _catalog.CatalogRefreshed += OnCatalogRefreshed;
+    }
+
+    private void OnCatalogRefreshed(string _)
+    {
+        var disp = System.Windows.Application.Current?.Dispatcher;
+        if (disp != null && !disp.CheckAccess())
+        {
+            disp.BeginInvoke(() => RefreshCatalogAndStrategies(force: false));
+        }
+        else
+        {
+            RefreshCatalogAndStrategies(force: false);
+        }
     }
 
     partial void OnSearchKeywordChanged(string value) => ApplyFilter();
@@ -157,11 +218,18 @@ public sealed partial class SchedulerViewModel : ObservableObject
             var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
             if (wp != null)
             {
-                var (dom, _, openToday, schedNote) = GenshinKnowledgeGraph.ResolveDomain(wp.DomainBook);
+                // 跨端 07：桌面武器预览与 QQ 直接执行、带任务换号共用同一套目标账号区服/活动全开判定！
+                string accKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey;
+                var pref = _settings.Current.TryGetAccountPreference(accKey);
+                string region = !string.IsNullOrWhiteSpace(pref?.ServerRegion)
+                    ? pref!.ServerRegion
+                    : (string.IsNullOrWhiteSpace(_settings.Current.DefaultServerRegion) ? "CN" : _settings.Current.DefaultServerRegion);
+                bool allOpen = _settings.Current.DomainAllOpenUntil.HasValue && _settings.Current.DomainAllOpenUntil.Value > DateTime.Now;
+                var (dom, _, openToday, schedNote) = GenshinKnowledgeGraph.ResolveDomain(wp.DomainBook, serverRegion: region, isAllDomainsOpenEvent: allOpen);
                 string domTitle = dom != null ? $"{dom.DomainName}·{wp.DomainBook}" : wp.DomainBook;
                 TargetMiningHint = openToday
-                    ? $"武器养成【{wp.Name}】：今日武器秘境「{domTitle}」开放，点击「立即执行」或「加入队列」将自动展开为「武器秘境清体力（严守脆弱树脂保护）→ {wp.EliteMonster} → {wp.CommonMonster}」全套排班。"
-                    : $"武器养成【{wp.Name}】：武器秘境「{domTitle}」今日未开放（{schedNote}），将自动编排大世界「{wp.EliteMonster} → {wp.CommonMonster}」。";
+                    ? $"武器养成【{wp.Name}】（{region}服）：今日武器秘境「{domTitle}」开放，点击「立即执行」或「加入队列」将自动展开为「武器秘境清体力（严守脆弱树脂保护）→ {wp.EliteMonster} → {wp.CommonMonster}」全套排班。"
+                    : $"武器养成【{wp.Name}】（{region}服）：武器秘境「{domTitle}」今日未开放（{schedNote}），将自动编排大世界「{wp.EliteMonster} → {wp.CommonMonster}」。";
                 HasTargetMiningHint = true;
                 return;
             }
@@ -203,6 +271,14 @@ public sealed partial class SchedulerViewModel : ObservableObject
         foreach (var name in _catalog.ListAvailableAutoFightStrategies(bgiRoot))
             AvailableCombatStrategies.Add(name);
 
+        // 跨端 11：同步可选的受控原生接力目标列表（含本机原生含 JS 配置组）
+        string prevFollowUp = SelectedFollowUpNativeTarget;
+        AvailableFollowUpTargets.Clear();
+        AvailableFollowUpTargets.Add("不接力");
+        foreach (var ng in _allTargets.Where(t => t.IsNativeScriptGroup).Select(t => t.GroupName).Distinct(StringComparer.OrdinalIgnoreCase))
+            AvailableFollowUpTargets.Add(ng);
+        SelectedFollowUpNativeTarget = AvailableFollowUpTargets.Contains(prevFollowUp) ? prevFollowUp : "不接力";
+
         if (!_planLoadedOnce || force)
         {
             _planLoadedOnce = true;
@@ -223,13 +299,16 @@ public sealed partial class SchedulerViewModel : ObservableObject
         UpdateCurrentAccount(s.CurrentAccount);
 
         // 1. 同步引擎实时执行任务、已生效后续排队、插队冻结与刚下发待生效热命令（QQ 指令 0.75s 内直达本页！）
-        string liveQfp = string.Join("|", s.SchedulerQueuedGroups);
+        string liveQfp = string.Join("|", s.SchedulerQueuedGroups) + "##" + string.Join("|", s.SchedulerQueuedStageIds);
         if (!string.Equals(liveQfp, _lastLiveQueueFp, StringComparison.Ordinal))
         {
             _lastLiveQueueFp = liveQfp;
             LiveQueuedItems.Clear();
             for (int i = 0; i < s.SchedulerQueuedGroups.Count; i++)
-                LiveQueuedItems.Add(new LiveQueueItemView(i, $"#{i + 1}", s.SchedulerQueuedGroups[i]));
+            {
+                string sid = i < s.SchedulerQueuedStageIds.Count ? s.SchedulerQueuedStageIds[i] : string.Empty;
+                LiveQueuedItems.Add(new LiveQueueItemView(i, $"#{i + 1}", s.SchedulerQueuedGroups[i], sid));
+            }
         }
         HasLiveQueueItems = LiveQueuedItems.Count > 0;
 
@@ -257,6 +336,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
             LiveActiveTaskSummary = $"当前状态：{s.PhaseDisplayName}";
         }
         HasLiveEnginePanel = s.IsActivelyWorking || HasLiveQueueItems || HasLivePendingCommands || HasLiveSuspendedStack;
+        IsLiveUnifiedQueueMode = s.CanHotDispatchScheduler || HasLiveEnginePanel;
 
         // 2. 监听 QQ 端或换号对本号 6 场景队伍/草神偏好的实时改动，自动刷新摘要与配置！
         string key = string.IsNullOrWhiteSpace(s.CurrentAccount.AccountKey) ? "default" : s.CurrentAccount.AccountKey;
@@ -295,7 +375,30 @@ public sealed partial class SchedulerViewModel : ObservableObject
 
         if (!string.Equals(_boundAccountKey, key, StringComparison.OrdinalIgnoreCase))
         {
+            // 跨端 05：切号时先把旧号正在编辑的排班草稿封存至旧号字典，再切换到目标号的草稿并清空旧替换确认！
+            if (!string.IsNullOrWhiteSpace(_boundAccountKey))
+            {
+                _draftsByAccount[_boundAccountKey] = PlannedStages.ToList();
+                _dirtyByAccount[_boundAccountKey] = _hasLocalDraftEdits;
+            }
+            _pendingReplaceConfirmKey = string.Empty;
+            _pendingReplaceConfirmAt = DateTime.MinValue;
+
             SyncCurrentAccountPreference(force: true);
+
+            if (_draftsByAccount.TryGetValue(key, out var restoredDraft))
+            {
+                PlannedStages.Clear();
+                foreach (var st in restoredDraft) PlannedStages.Add(st);
+                _hasLocalDraftEdits = _dirtyByAccount.TryGetValue(key, out bool wasDirty) && wasDirty;
+            }
+            else
+            {
+                _hasLocalDraftEdits = false;
+                PlannedStages.Clear();
+                LoadSavedPlanIfPresent();
+            }
+            UpdateMiningHint();
         }
     }
 
@@ -382,7 +485,7 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private void RemoveLiveQueueItem(LiveQueueItemView? item)
     {
         if (item == null) return;
-        Notify(_orchestrator.RemoveQueueAt(item.Index).Message);
+        Notify(_orchestrator.RemoveQueueAt(item.Index, item.StageId).Message);
     }
 
     [RelayCommand]
@@ -446,8 +549,9 @@ public sealed partial class SchedulerViewModel : ObservableObject
         {
             var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
             if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
-            var stages = CommandOrchestrator.BuildWeaponStages(
-                _bgiRootResolver(), _catalog, wp,
+            string accKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey;
+            var stages = CommandOrchestrator.BuildWeaponStagesForAccount(
+                _bgiRootResolver(), _catalog, wp, _settings.Current, accKey,
                 out bool openToday, out string domName, out string domNote, partyOverride: StagePartyName);
             if (stages.Count == 0)
             {
@@ -456,13 +560,14 @@ public sealed partial class SchedulerViewModel : ObservableObject
             }
             var wPlan = new FarmPlan
             {
+                OwnerAccountKey = accKey,
                 ResumeFromBreakpoint = ResumeFromBreakpoint,
                 StandbyOnComplete = StandbyOnComplete,
                 Stages = stages
             };
             string chain = string.Join(" → ", stages.Select(s => s.GroupName));
             Notify($"正在启动武器【{wp.Name}】全套养成（{chain}）...");
-            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan);
+            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan, session: OperationSessionContext.DesktopStudio);
             string note = openToday ? "" : $"\n（提示：武器本「{domName}」今日未开放，{domNote}）";
             Notify(wr.Message + note);
             return;
@@ -471,17 +576,18 @@ public sealed partial class SchedulerViewModel : ObservableObject
         var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {
+            OwnerAccountKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey,
             ResumeFromBreakpoint = ResumeFromBreakpoint,
             StandbyOnComplete = StandbyOnComplete,
             Stages = new() { stage }
         };
         Notify($"正在启动执行【{SelectedTarget.GroupName}】...");
-        var r = await _orchestrator.DispatchFarmPlanAsync(plan);
+        var r = await _orchestrator.DispatchFarmPlanAsync(plan, session: OperationSessionContext.DesktopStudio);
         Notify(r.Message);
     }
 
     [RelayCommand]
-    private void AddSelectedToPlan()
+    private async Task AddSelectedToPlanAsync()
     {
         if (SelectedTarget == null) { Notify("请先从左侧列表选择一个执行目标。"); return; }
         if (SelectedTarget.IsNativeScriptGroup || SelectedTarget.IsJsScript)
@@ -489,16 +595,36 @@ public sealed partial class SchedulerViewModel : ObservableObject
             Notify("含 JS 的原生配置组/独立 JS 脚本由 BetterGI 原生调度器直启，请直接点击「立即执行」。");
             return;
         }
+
+        // 统一单队列联动：当引擎处于运行/待命热态且未主动打开“重编新排班”草稿时，
+        // 电脑点「加入当前队列」与手机发「排队 xxx」完全同源——直接热入队到同一份引擎实时队列！
+        bool enqueueToLiveEngine = ShowLiveQueueMainView && _orchestrator.CurrentSnapshot.CanHotDispatchScheduler;
+
         if (SelectedTarget.IsWeaponTarget)
         {
             var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
             if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
-            var stages = CommandOrchestrator.BuildWeaponStages(
-                _bgiRootResolver(), _catalog, wp,
+            string accKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey;
+            var stages = CommandOrchestrator.BuildWeaponStagesForAccount(
+                _bgiRootResolver(), _catalog, wp, _settings.Current, accKey,
                 out bool openToday, out string domName, out string domNote, partyOverride: StagePartyName);
             if (stages.Count == 0)
             {
                 Notify($"未在本机找到武器【{wp.Name}】对应路线，请先点击「同步脚本库」。");
+                return;
+            }
+            if (enqueueToLiveEngine)
+            {
+                var livePlan = new FarmPlan
+                {
+                    OwnerAccountKey = accKey,
+                    ResumeFromBreakpoint = ResumeFromBreakpoint,
+                    StandbyOnComplete = StandbyOnComplete,
+                    Stages = stages
+                };
+                var enqRes = await _orchestrator.DispatchFarmPlanAsync(livePlan, isEnqueue: true, session: OperationSessionContext.DesktopStudio);
+                string note = openToday ? string.Empty : $"\n（提示：武器本「{domName}」今日未开放，{domNote}）";
+                Notify(enqRes.Message + note);
                 return;
             }
             foreach (var st in stages) PlannedStages.Add(st);
@@ -509,7 +635,23 @@ public sealed partial class SchedulerViewModel : ObservableObject
                 : $"已为武器【{wp.Name}】加入 {stages.Count} 段大世界排班：{chain}（武器本「{domName}」今日未开放：{domNote}）");
             return;
         }
-        PlannedStages.Add(CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName));
+
+        var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
+        if (enqueueToLiveEngine)
+        {
+            var livePlan = new FarmPlan
+            {
+                OwnerAccountKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey,
+                ResumeFromBreakpoint = ResumeFromBreakpoint,
+                StandbyOnComplete = StandbyOnComplete,
+                Stages = new() { stage }
+            };
+            var enqRes = await _orchestrator.DispatchFarmPlanAsync(livePlan, isEnqueue: true, session: OperationSessionContext.DesktopStudio);
+            Notify(enqRes.Message);
+            return;
+        }
+
+        PlannedStages.Add(stage);
         _hasLocalDraftEdits = true;
         Notify($"已加入排班队列：【{SelectedTarget.GroupName}】");
     }
@@ -531,22 +673,53 @@ public sealed partial class SchedulerViewModel : ObservableObject
         _hasLocalDraftEdits = true;
     }
 
+    private string _pendingReplaceConfirmKey = string.Empty;
+    private DateTime _pendingReplaceConfirmAt = DateTime.MinValue;
+
     [RelayCommand]
     private async Task StartPlannedScheduleAsync()
     {
         if (PlannedStages.Count == 0 && SelectedTarget != null)
-            AddSelectedToPlan();
+            await AddSelectedToPlanAsync();
         if (PlannedStages.Count == 0) { Notify("排班队列为空，请先添加至少一个刷取目标。"); return; }
 
+        string accKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey;
         var plan = new FarmPlan
         {
+            OwnerAccountKey = accKey,
             ResumeFromBreakpoint = ResumeFromBreakpoint,
             StandbyOnComplete = StandbyOnComplete,
             Stages = PlannedStages.ToList()
         };
+        // 跨端 05：20 秒替换确认键绑定完整账号 + 全阶段参数签名（改次数/队伍/切号立刻失效！）
+        string confirmKey = "plan:" + CommandOrchestrator.BuildPlanSignature(plan);
+        bool confirmedReplace = string.Equals(_pendingReplaceConfirmKey, confirmKey, StringComparison.Ordinal) &&
+                                (DateTime.Now - _pendingReplaceConfirmAt).TotalSeconds <= 20;
+
+        string? followUpTarget = (!string.IsNullOrWhiteSpace(SelectedFollowUpNativeTarget) && SelectedFollowUpNativeTarget != "不接力")
+            ? SelectedFollowUpNativeTarget
+            : null;
         Notify("正在派发排班计划...");
-        var r = await _orchestrator.DispatchFarmPlanAsync(plan);
-        if (r.Ok) _hasLocalDraftEdits = false;
+        var r = await _orchestrator.DispatchFarmPlanAsync(
+            plan,
+            requireExplicitModeWhenBusy: !confirmedReplace,
+            session: OperationSessionContext.DesktopStudio,
+            followUpNativeTarget: followUpTarget);
+        if (!r.Ok && string.Equals(r.ErrorCode, "BUSY_COLLISION_REQUIRED", StringComparison.OrdinalIgnoreCase))
+        {
+            _pendingReplaceConfirmKey = confirmKey;
+            _pendingReplaceConfirmAt = DateTime.Now;
+            Notify($"⚠ {r.Message}\n👉 如确实需要替换当前任务，请在 20 秒内再次点击「运行排班」确认替换（修改参数或切号后需重新确认）。");
+            return;
+        }
+        _pendingReplaceConfirmKey = string.Empty;
+        if (r.Ok)
+        {
+            _hasLocalDraftEdits = false;
+            _dirtyByAccount[accKey] = false;
+            _draftsByAccount[accKey] = PlannedStages.ToList();
+            ShowDraftEditorWhileLive = false;
+        }
         Notify(r.Message);
     }
 
@@ -554,32 +727,35 @@ public sealed partial class SchedulerViewModel : ObservableObject
     private async Task InterruptWithSelectedAsync()
     {
         if (SelectedTarget == null) { Notify("请先选择一个要插队的目标。"); return; }
+        string accKey = _orchestrator.CurrentSnapshot.CurrentAccount.AccountKey;
         if (SelectedTarget.IsWeaponTarget)
         {
             var wp = WeaponMaterialCatalog.TryMatchWeapon(SelectedTarget.GroupName);
             if (wp == null) { Notify($"未找到武器「{SelectedTarget.GroupName}」的素材配置。"); return; }
-            var stages = CommandOrchestrator.BuildWeaponStages(
-                _bgiRootResolver(), _catalog, wp,
+            var stages = CommandOrchestrator.BuildWeaponStagesForAccount(
+                _bgiRootResolver(), _catalog, wp, _settings.Current, accKey,
                 out _, out _, out _, partyOverride: StagePartyName);
             if (stages.Count == 0) { Notify($"未在本机找到武器【{wp.Name}】对应路线，请先同步脚本库。"); return; }
             var wPlan = new FarmPlan
             {
+                OwnerAccountKey = accKey,
                 ResumeFromBreakpoint = true,
                 StandbyOnComplete = StandbyOnComplete,
                 Stages = stages
             };
-            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan, isInterrupt: true);
+            var wr = await _orchestrator.DispatchFarmPlanAsync(wPlan, isInterrupt: true, session: OperationSessionContext.DesktopStudio);
             Notify(wr.Message);
             return;
         }
         var stage = CommandOrchestrator.CreateStageFromTargetOption(SelectedTarget, StageDurationMinutes, StageTargetCount, StagePartyName);
         var plan = new FarmPlan
         {
+            OwnerAccountKey = accKey,
             ResumeFromBreakpoint = true,
             StandbyOnComplete = StandbyOnComplete,
             Stages = new() { stage }
         };
-        var r = await _orchestrator.DispatchFarmPlanAsync(plan, isInterrupt: true);
+        var r = await _orchestrator.DispatchFarmPlanAsync(plan, isInterrupt: true, session: OperationSessionContext.DesktopStudio);
         Notify(r.Message);
     }
 
@@ -617,7 +793,20 @@ public sealed partial class SchedulerViewModel : ObservableObject
         }
         if (stages.Count == 0) { Notify($"还没找到「{preset.Title}」所需的地图路线，点本页右上角「一键下载/更新脚本库」就能自动装齐！"); return; }
 
-        var res = await _orchestrator.DispatchFarmPlanAsync(new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = true, Stages = stages });
+        string presetKey = "preset:" + preset.Id;
+        bool confirmedReplace = string.Equals(_pendingReplaceConfirmKey, presetKey, StringComparison.Ordinal) &&
+                                (DateTime.Now - _pendingReplaceConfirmAt).TotalSeconds <= 20;
+        var res = await _orchestrator.DispatchFarmPlanAsync(
+            new FarmPlan { ResumeFromBreakpoint = true, StandbyOnComplete = true, Stages = stages },
+            requireExplicitModeWhenBusy: !confirmedReplace);
+        if (!res.Ok && string.Equals(res.ErrorCode, "BUSY_COLLISION_REQUIRED", StringComparison.OrdinalIgnoreCase))
+        {
+            _pendingReplaceConfirmKey = presetKey;
+            _pendingReplaceConfirmAt = DateTime.Now;
+            Notify($"⚠ {res.Message}\n👉 如确认要替换当前运行任务，请在 20 秒内再次点击预设「{preset.Title}」确认。");
+            return;
+        }
+        _pendingReplaceConfirmKey = string.Empty;
         Notify(res.Message);
     }
 

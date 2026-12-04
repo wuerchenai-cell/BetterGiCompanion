@@ -24,8 +24,11 @@ public static partial class IntentPipeline
     [GeneratedRegex(@"^先刷\s*(.+)$", RegexOptions.Compiled)]
     private static partial Regex FirstFarmPrefixRegex();
 
-    [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|帮我刷|给我刷|连刷|刷一下|采一下|打一下|先刷|运行|执行|跑一下|跑|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^。；;！!]+)", RegexOptions.Compiled)]
+    [GeneratedRegex(@"(?:去刷|去采|去打|开始刷|开始采|开始打|开始挖|帮我刷|帮我采|给我刷|给我采|连刷|刷一下|采一下|打一下|先刷|运行|执行|跑一下|跑|刷(?!完)|采(?!完)|打(?!完)|挖(?!完))\s*([^。；;！!]+)", RegexOptions.Compiled)]
     private static partial Regex FarmActionRegex();
+
+    [GeneratedRegex(@"^(?:帮我(?:看看|查下|查一下)?|看看|查下|查一下|请问)?\s*([\u4e00-\u9fa5A-Za-z]{2,10}?)\s*(?:背包里?|库存里?)?(?:有没有|够不够|有几|是否够|凑到|凑够)", RegexOptions.Compiled)]
+    private static partial Regex ConditionalStockTargetRegex();
 
     [GeneratedRegex(@"^(?:列出|浏览|找|找一下|查一下|看看有哪些|有哪些)\s*(配置组|原生配置组|武器|武器养成|秘境|副本|地脉|首领|BOSS|JS|脚本|特产|地方特产|怪物|魔物|矿石|矿物|食材|锄地|全部)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled)]
     private static partial Regex BrowseCatalogRegex();
@@ -74,15 +77,105 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 1：概念问句（如「空号是什么意思」）直接拒绝误触发控制操作
+        // 守卫 1：概念问句与长段反馈吐槽（实机 Bug #7）直接拒绝误触发控制操作
         if (slots.IsConceptQuestion)
         {
             intents.Add(new ParsedIntent(IntentKind.Unknown, 0.0, "ConceptQuestionGuard", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
+        if (slots.IsLongFeedbackOrNote)
+        {
+            slots.PostPowerAction = null;
+            slots.TimerPauseMinutes = null;
+            intents.Add(new ParsedIntent(IntentKind.Unknown, 0.0, "FeedbackNoteGuard", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
 
-        // 守卫 2：纯菜单/帮助/指令集
-        if (text is "菜单" or "帮助" or "指令" or "指令集" or "指令列表" or "口令" or "命令" or "用法" or "功能" or "功能列表" or "怎么用" or "help" or "menu")
+        // 守卫 1a：跨端任务卡查询、追问、欢迎新手引导、改单确认、通知约定与一键补采（证据 5 / 7 / 8 / 9）
+        string cleanNoPunct = Regex.Replace(text, @"[？?！!。，,、\s]+", "");
+        if (cleanNoPunct is "你好" or "您好" or "哈喽" or "hi" or "hello"
+            or "你好我第一次用" or "我第一次用" or "第一次用" or "新手" or "新手引导" or "新手教程"
+            or "我现在能干什么" or "我能干什么" or "你能干什么" or "能干什么" or "怎么开始" or "试写一单")
+        {
+            intents.Add(new ParsedIntent(IntentKind.GreetingOrOnboarding, 1.0, "GreetingOrOnboarding", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        if (cleanNoPunct is "改好了没" or "改好了吗" or "改生效了吗" or "改成功了吗" or "改单结果" or "修改生效了吗" or "改了吗"
+            || Regex.IsMatch(cleanNoPunct, @"^第[1-6一二三四五六两](?:项|个|段)改(?:好|成|生效)?了吗?$"))
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryModifyStatus, 1.0, "QueryModifyStatus", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        if (cleanNoPunct is "把这单的结果发给我" or "这单的结果发给我" or "把结果发给我" or "这单结果" or "看看这单结果" or "这单怎么样了")
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryRecentOperation, 1.0, "QueryThisOperationResult", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        if (Regex.IsMatch(cleanNoPunct, @"^(?:补剩下|补采剩下|补差额|补采差额|补采)\d*(?:个|朵|颗|块|只|株|份)?$") ||
+            Regex.IsMatch(text, @"^补采\s*#?(\d+)$"))
+        {
+            var mNum = Regex.Match(text, @"#(\d+)");
+            if (mNum.Success && int.TryParse(mNum.Groups[1].Value, out int opN)) slots.QueryOperationNumber = opN;
+            intents.Add(new ParsedIntent(IntentKind.ResumeOperationShortfall, 0.98, "ResumeOperationShortfall", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        if (cleanNoPunct is "做完把结果发给我" or "刷完把结果发给我" or "做好了告诉我" or "做完告诉我" or "刷完告诉我" or "做完发给我" or "刷完发给我" or "只发这单" or "完了把结果发我")
+        {
+            slots.NotifyOnCompleteRequested = true;
+            intents.Add(new ParsedIntent(IntentKind.SubscribeOperationResult, 0.98, "SubscribeOperationResult", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        if (text is "刚才那条" or "刚才那个" or "刚才那份" or "结果" or "任务结果" or "查结果" or "最近任务" or "最近结果" or "查最近任务"
+            or "为什么没动" or "怎么没动" or "怎么没开始" or "为什么没开始" or "还差多少" or "刚才那份还差多少" or "刚才那条还差多少")
+        {
+            intents.Add(new ParsedIntent(IntentKind.QueryRecentOperation, 1.0, "QueryRecentOperation", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+        var opNumMatch = Regex.Match(text, @"^(?:查|查看|任务|结果|状态)?\s*#(\d{1,6})$");
+        if (opNumMatch.Success && int.TryParse(opNumMatch.Groups[1].Value, out int opNo))
+        {
+            slots.QueryOperationNumber = opNo;
+            intents.Add(new ParsedIntent(IntentKind.QueryRecentOperation, 1.0, "QueryOperationByNumber", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 1a-2（P1 中途改单）：识别“第二项只采 2 个，其他都按原来的”等阶段修改指令
+        if (slots.ModifyStageIndex.HasValue && !slots.RequiresUserApproval)
+        {
+            intents.Add(new ParsedIntent(IntentKind.ModifyDelegationStage, 0.96, "ModifyDelegationStage", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 1a-3（P0 授权门禁铁闸）：只要用户表达了“先看看/替我想想/我点头再开始/等我到家自己点/我只是在问/会不会打断”，
+        // 无论从句里有没有“采/刷/打/养”等动词，一律拦截至只读 ConsultDelegationPlan，绝不允许自动写计划、排队或启动！
+        if (slots.RequiresUserApproval || slots.IsAdvisoryOrConsultation)
+        {
+            // 仍尽力提取出玩家想咨询的目标（角色/武器/材料）以便给出有依据的方案建议，但严禁产生任何写意图！
+            ExtractConsultationTargetHint(text, slots);
+            slots.PostPowerAction = null;
+            intents.Add(new ParsedIntent(IntentKind.ConsultDelegationPlan, 0.98, "ApprovalGateConsult", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 1b（A01 修复）：广义明确否定作用域前置拦截（早于全号巡航、换号、养成、刷取和完后关机！）
+        // 例如「不要全号清日常」「不要刷植绒草」「不要养仆人」「不要换号」「不要刷植绒草，刷完关机」均不得触发任何写操作或独立关机预约！
+        if (slots.HasNegationBeforeAction)
+        {
+            slots.PostPowerAction = null;
+            slots.TimerPauseMinutes = null;
+            intents.Add(new ParsedIntent(IntentKind.NegatedAction, 1.0, "ExplicitNegationGuard", slots));
+            return BuildReport(rawInput, text, slots, intents);
+        }
+
+        // 守卫 2：纯菜单/帮助/指令集（含手机分页菜单：菜单 1 / 菜单 2 / 菜单 3 / 简版菜单 / 菜单 全部）
+        if (text is "菜单" or "帮助" or "指令" or "指令集" or "指令列表" or "口令" or "命令" or "用法" or "功能" or "功能列表" or "怎么用" or "help" or "menu"
+            or "简版菜单" or "快捷菜单" or "菜单全部" or "全部菜单" or "完整菜单" or "完整帮助"
+            || Regex.IsMatch(text, @"^(?:菜单|帮助|指令|help|menu)\s*(?:[1-9]|全部|完整|简版)$", RegexOptions.IgnoreCase))
         {
             intents.Add(new ParsedIntent(IntentKind.Menu, 1.0, "ExactMenu", slots));
             return BuildReport(rawInput, text, slots, intents);
@@ -97,7 +190,8 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
 
-        // 守卫 2c：手机远程设定/关闭定时进度播报
+        // 守卫 2c：手机远程设定/关闭定时进度播报（证据 6 修复：仅当整句纯粹是定时播报设置时才直接返回！
+        // 若与多目标/单目标采集在同一个长句中，绝不早退漏单，而是把 AutoReportIntervalMinutes + Scoped 标志随采集单一起下发！）
         if (text is "关闭定时汇报" or "取消定时汇报" or "关闭自动汇报" or "别自动汇报" or "取消定时播报" or "关闭定时播报")
         {
             slots.AutoReportIntervalMinutes = 0;
@@ -105,14 +199,20 @@ public static partial class IntentPipeline
             return BuildReport(rawInput, text, slots, intents);
         }
         var reportM = SetAutoReportRegex().Match(text);
-        if (reportM.Success)
+        if (reportM.Success && !slots.AutoReportScopeCurrentTaskOnly)
         {
-            string numStr = !string.IsNullOrEmpty(reportM.Groups[1].Value) ? reportM.Groups[1].Value : reportM.Groups[2].Value;
-            if (int.TryParse(numStr, out int repMin))
+            string strippedReport = SetAutoReportRegex().Replace(text, " ").Trim(' ', '，', ',', '。', '；', ';');
+            bool pureAutoReportSetting = string.IsNullOrWhiteSpace(strippedReport) ||
+                                         !Regex.IsMatch(strippedReport, @"(?:刷|采|打|挖|养|秘境|地脉|首领|一条龙|排队|插队|换号)");
+            if (pureAutoReportSetting)
             {
-                slots.AutoReportIntervalMinutes = Math.Clamp(repMin, 0, 240);
-                intents.Add(new ParsedIntent(IntentKind.SetAutoReport, 0.96, "SetAutoReport", slots));
-                return BuildReport(rawInput, text, slots, intents);
+                string numStr = !string.IsNullOrEmpty(reportM.Groups[1].Value) ? reportM.Groups[1].Value : reportM.Groups[2].Value;
+                if (int.TryParse(numStr, out int repMin))
+                {
+                    slots.AutoReportIntervalMinutes = Math.Clamp(repMin, 0, 240);
+                    intents.Add(new ParsedIntent(IntentKind.SetAutoReport, 0.96, "SetAutoReport", slots));
+                    return BuildReport(rawInput, text, slots, intents);
+                }
             }
         }
 
@@ -500,12 +600,28 @@ public static partial class IntentPipeline
             }
         }
 
-        // 守卫 9：背包查数
-        var invM = InventoryRegex().Match(text);
-        if (invM.Success)
+        // 守卫 9：背包查数（P0/P1 修复：凡包含「采/刷/打/挖」动作或「背包凑到N个/够了就不用/不够再采」条件存量诉求，绝不截胡为纯查背包！）
+        bool looksLikeStockFarmRequest = slots.IsConditionalStockCheck ||
+                                         slots.GoalMode == Operations.OperationGoalMode.TargetStock ||
+                                         FarmActionRegex().IsMatch(text);
+        if (!looksLikeStockFarmRequest)
         {
-            slots.FarmTargetQuery = invM.Groups[1].Value.Trim();
-            intents.Add(new ParsedIntent(IntentKind.CheckInventory, 0.92, "CheckInventory", slots));
+            var invM = InventoryRegex().Match(text);
+            if (invM.Success)
+            {
+                slots.FarmTargetQuery = invM.Groups[1].Value.Trim();
+                intents.Add(new ParsedIntent(IntentKind.CheckInventory, 0.92, "CheckInventory", slots));
+                return BuildReport(rawInput, text, slots, intents);
+            }
+        }
+        else if (slots.IsConditionalStockCheck && !FarmActionRegex().IsMatch(text))
+        {
+            // 例如“风车菊有没有8个，够了就不用出门，不够再采”或“有没有8个，够了就不用出门，不够再采”
+            string candidate = Regex.Replace(text, @"(?:查一下|看看|帮我|请问|背包|里)?(?:有没有|够不够|有几个).*$", "").Trim(' ', '，', ',', '。', '？', '?');
+            candidate = CleanFarmTargetPhrase(candidate);
+            slots.FarmTargetQuery = candidate;
+            slots.GoalMode = Operations.OperationGoalMode.TargetStock;
+            intents.Add(new ParsedIntent(IntentKind.ConsultDelegationPlan, 0.94, "ConditionalStockCheck", slots));
             return BuildReport(rawInput, text, slots, intents);
         }
 
@@ -566,14 +682,36 @@ public static partial class IntentPipeline
                         {
                             rawFarmTarget = fm.Groups[1].Value;
                         }
+                        else if (slots.IsConditionalStockCheck)
+                        {
+                            // 条件存量表达（如“风车菊有没有8个，够了就不用出门，不够再采”或无材料名的“有没有8个，够了就不用出门，不够再采”）
+                            var cst = ConditionalStockTargetRegex().Match(farmProbeText);
+                            string cand = cst.Success ? CleanFarmTargetPhrase(cst.Groups[1].Value) : string.Empty;
+                            if (!string.IsNullOrWhiteSpace(cand) &&
+                                cand is not ("背包" or "库存" or "现在" or "目前" or "电脑" or "帮我" or "看看" or "里面" or "包里"))
+                            {
+                                rawFarmTarget = cand;
+                            }
+                            else
+                            {
+                                // 缺少关键材料名：绝不误建「查背包(...)」也绝不启动，明确转交方案咨询只问缺的那一点！
+                                slots.FarmTargetQuery = string.Empty;
+                                intents.Add(new ParsedIntent(IntentKind.ConsultDelegationPlan, 0.92, "ConditionalStockNeedsTarget", slots));
+                                hasFarmAction = true;
+                            }
+                        }
                     }
                 }
 
                 if (!string.IsNullOrWhiteSpace(rawFarmTarget))
                 {
                     // 先检查是否包含自然多目标连刷（如「刷 慕风蘑菇 和 风车菊」「先刷 水晶块 30分钟，再刷 植绒草 50个」）
-                    // 注意：先剥离逗号后的完后电源/定时短语再切分，避免把「刷完关机」误切进目标列表！
-                    string rawWithoutTail = Regex.Replace(rawFarmTarget, @"[，,]\s*(?:刷完|跑完|打完|采完|完后|然后关机|然后休眠|\d+(?:\.\d+)?\s*(?:小时|分钟|分|h|m)\s*(?:以?后)?(?:帮我)?(?:停|暂停|停止)).*$", "", RegexOptions.IgnoreCase);
+                    // 注意：先剥离逗号后的完后电源/定时/本单汇报/完成后发我尾句再切分，避免把尾句误切进目标列表！
+                    string rawWithoutTail = Regex.Replace(
+                        rawFarmTarget,
+                        @"[，,]\s*(?:(?:只在?)?(?:单子|这单|本单|这次|这个任务)(?:跑着|运行|期间)|每隔?\s*\d+\s*(?:分钟|分)|每\s*\d+\s*(?:分钟|分)\s*(?:汇报|播报|发)|做完|刷完|跑完|打完|采完|完后|然后关机|然后休眠|\d+(?:\.\d+)?\s*(?:小时|分钟|分|h|m)\s*(?:以?后)?(?:帮我)?(?:停|暂停|停止)).*$",
+                        "",
+                        RegexOptions.IgnoreCase);
                     var multiSegs = TryExtractMultiFarmSegments(rawWithoutTail);
                     if (multiSegs.Count >= 2)
                     {
@@ -592,20 +730,28 @@ public static partial class IntentPipeline
                     }
                     else
                     {
-                        // 单目标时只保留首个逗号前的核心目标短语，避免把逗号后的辅助子句混入材料名
+                        // 单目标时只保留首个逗号前的核心目标短语，避免把逗号后的辅助子句（如“，背包凑到5个就停”）混入材料名
                         string singleRaw = rawWithoutTail.Split(new[] { '，', ',' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? rawWithoutTail;
                         slots.FarmTargetQuery = CleanFarmTargetPhrase(singleRaw);
                         if (!string.IsNullOrWhiteSpace(slots.FarmTargetQuery))
                         {
-                            if (slots.PcTargetSwitchOther || !string.IsNullOrWhiteSpace(slots.PcTargetAccountQuery))
+                            // 若句中含条件存量表达（如“有没有8个，够了就不用出门，不够再采”），提取不到干净材料名时不要误启动！
+                            if (slots.IsConditionalStockCheck && slots.FarmTargetQuery is "够了" or "不够" or "出门" or "就停")
+                            {
+                                slots.FarmTargetQuery = string.Empty;
+                                intents.Add(new ParsedIntent(IntentKind.ConsultDelegationPlan, 0.92, "ConditionalStockNeedsTarget", slots));
+                                hasFarmAction = true;
+                            }
+                            else if (slots.PcTargetSwitchOther || !string.IsNullOrWhiteSpace(slots.PcTargetAccountQuery))
                             {
                                 intents.Add(new ParsedIntent(IntentKind.SwitchAccount, 0.97, "SwitchAccountWithFarm", slots));
+                                hasFarmAction = true;
                             }
                             else
                             {
                                 intents.Add(new ParsedIntent(farmKind, 0.92, "FarmTarget", slots));
+                                hasFarmAction = true;
                             }
-                            hasFarmAction = true;
                         }
                     }
                 }
@@ -692,7 +838,7 @@ public static partial class IntentPipeline
         s = Regex.Replace(s, @"\d+\s*(?:个|件|朵|颗|块|只|株|份|次|把|轮|遍)", " ");
         s = Regex.Replace(s, @"(?:清体力|清树脂|刷完|跑完|打完|采完|完后).*$", " ");
         s = Regex.Replace(s, @"(?:今早|明早|明天|今晚|晚上|夜里|下午|上午|凌晨)?\s*\d{1,2}\s*(?:点|:|：).*$", " ");
-        foreach (var noise in new[] { "一点", "一些", "点儿", "一下", "吧", "呗", "呀", "啊", "哦", "这个", "那个", "清体力", "清树脂" })
+        foreach (var noise in new[] { "一点", "一些", "点儿", "一下", "吧", "呗", "呀", "啊", "哦", "这个", "那个", "清体力", "清树脂", "背包凑到", "背包凑够", "凑到", "凑够", "就停", "就不用出门", "不够再采", "不够再刷" })
         {
             s = s.Replace(noise, " ", StringComparison.Ordinal);
         }
@@ -701,6 +847,47 @@ public static partial class IntentPipeline
         s = Regex.Replace(s, @"^(?:去|到)?(?:蒙德|璃月|稻妻|须弥|枫丹|纳塔|挪德卡莱|至冬)(?:采集|采|刷|打|挖)?", "");
         s = Regex.Replace(s, @"\s+", " ").Trim();
         return s;
+    }
+
+    /// <summary>
+    /// 供只读咨询方案提取玩家提到的角色、武器或采集目标（绝不产生任何写动作）
+    /// </summary>
+    private static void ExtractConsultationTargetHint(string text, ExtractedSlots slots)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        // 1. 尝试识别角色名/俗称（如“我在给仆人准备材料”）
+        var charMatch = Regex.Match(text, @"(?:给|养|培养|练)\s*([\u4e00-\u9fa5A-Za-z]{2,8}?)(?:准备|刷|采|打|查|看|的|突破|材料|素材|专武|武器)");
+        if (charMatch.Success)
+        {
+            string who = charMatch.Groups[1].Value.Trim();
+            var wp = Companion.Core.Scheduling.WeaponMaterialCatalog.TryMatchWeapon(who + (text.Contains("专武") ? "专武" : ""), allowLooseAlias: true);
+            if (wp != null && (text.Contains("专武") || text.Contains("武器")))
+            {
+                slots.FarmTargetQuery = wp.Name;
+                return;
+            }
+            var ch = Companion.Core.Scheduling.CharacterMaterialCatalog.TryMatchCharacter(who, allowLooseAlias: true);
+            if (ch != null)
+            {
+                slots.FarmTargetQuery = ch.Name;
+                return;
+            }
+        }
+
+        // 2. 尝试扫描从句中的采集/刷取目标（如“如果现在去采风车菊，会不会打断电脑上的事”）
+        var fm = FarmActionRegex().Match(text);
+        if (fm.Success)
+        {
+            string rawSeg = fm.Groups[1].Value.Split(new[] { '，', ',', '？', '?', '。', '；', ';' }, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+            rawSeg = Regex.Replace(rawSeg, @"(?:之前|前|会不会.*|能做什么.*|等我.*|我点头.*|我确认.*|先让我.*)$", "");
+            string cleaned = CleanFarmTargetPhrase(rawSeg);
+            if (!string.IsNullOrWhiteSpace(cleaned) && cleaned.Length is >= 2 and <= 12)
+            {
+                slots.FarmTargetQuery = cleaned;
+                return;
+            }
+        }
     }
 
     private static string ExtractDispatchScheduleMode(string text, ExtractedSlots slots)

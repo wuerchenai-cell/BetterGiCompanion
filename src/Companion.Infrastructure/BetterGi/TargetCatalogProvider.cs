@@ -22,20 +22,35 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
 {
     private static readonly Dictionary<string, string[]> DropAliasMap = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["箭簇"] = new[] { "丘丘人射手", "丘丘人" },
-        ["面具"] = new[] { "丘丘人", "丘丘人射手", "丘丘萨满" },
+        // D03 修复：以正式掉落全称为主键；严格区分丘丘人射手（箭簇）与丘丘人全族（面具），短词「棱镜/棱晶」返回双候选不盲猜！
+        ["箭簇"] = new[] { "丘丘人射手" },
+        ["牢固的箭簇"] = new[] { "丘丘人射手" },
+        ["锐利的箭簇"] = new[] { "丘丘人射手" },
+        ["历战的箭簇"] = new[] { "丘丘人射手" },
+        ["面具"] = new[] { "丘丘人", "丘丘萨满", "丘丘人射手", "丘丘暴徒", "丘丘王" },
+        ["破损的面具"] = new[] { "丘丘人", "丘丘萨满", "丘丘人射手", "丘丘暴徒", "丘丘王" },
+        ["污秽的面具"] = new[] { "丘丘人", "丘丘萨满", "丘丘人射手", "丘丘暴徒", "丘丘王" },
+        ["不祥的面具"] = new[] { "丘丘人", "丘丘萨满", "丘丘人射手", "丘丘暴徒", "丘丘王" },
+        ["丘丘人"] = new[] { "丘丘人", "丘丘萨满", "丘丘人射手", "丘丘暴徒", "丘丘王" },
         ["绘卷"] = new[] { "丘丘萨满" },
+        ["导能绘卷"] = new[] { "丘丘萨满" },
         ["号角"] = new[] { "丘丘王", "丘丘暴徒" },
+        ["沉重号角"] = new[] { "丘丘王", "丘丘暴徒" },
         ["刀镡"] = new[] { "野伏众", "海乱鬼" },
+        ["破旧的刀镡"] = new[] { "野伏众" },
         ["海乱鬼"] = new[] { "野伏众" },
         ["花蜜"] = new[] { "骗骗花" },
+        ["骗骗花蜜"] = new[] { "骗骗花" },
         ["齿轮"] = new[] { "发条机关" },
+        ["啮合齿轮"] = new[] { "发条机关" },
         ["机芯"] = new[] { "发条机关" },
         ["尖齿"] = new[] { "纳塔龙众" },
+        ["稚嫩的尖齿"] = new[] { "纳塔龙众" },
         ["利齿"] = new[] { "纳塔龙众" },
         ["龙众"] = new[] { "纳塔龙众" },
         ["晶核"] = new[] { "晶蝶" },
         ["凝液"] = new[] { "史莱姆" },
+        ["史莱姆凝液"] = new[] { "史莱姆" },
         ["地脉的旧枝"] = new[] { "深渊法师" }, // Bug-31：保留掉落物全称，严禁短键「地脉」误打深渊法师
         ["混沌装置"] = new[] { "遗迹守卫" },
         ["混沌回路"] = new[] { "遗迹守卫" },
@@ -43,6 +58,9 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         ["混沌机关"] = new[] { "遗迹机兵" },
         ["混沌枢纽"] = new[] { "遗迹机兵" },
         ["混沌真眼"] = new[] { "遗迹机兵" },
+        ["混沌容器"] = new[] { "遗迹龙兽" },
+        ["混沌模块"] = new[] { "遗迹龙兽" },
+        ["混沌锚栓"] = new[] { "遗迹龙兽" },
         ["残毁的剑柄"] = new[] { "魔像禁卫" },
         ["裂断的剑柄"] = new[] { "魔像禁卫" },
         ["剑柄"] = new[] { "魔像禁卫" },
@@ -50,38 +68,67 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
         ["秘源机鞘"] = new[] { "秘源机兵" },
         ["秘源核心"] = new[] { "秘源机兵" },
         ["浊水"] = new[] { "浊水幻灵" },
+        ["浊水的一滴"] = new[] { "浊水幻灵" },
         ["隐兽"] = new[] { "兽境之狼" },
+        ["隐兽指爪"] = new[] { "兽境之狼" },
         ["晦暗刻像"] = new[] { "黑蛇众" },
         ["黑晶"] = new[] { "黑蛇众" },
         ["黯淡棱镜"] = new[] { "冬国仕女" },
-        ["棱镜"] = new[] { "冬国仕女" },
+        ["水晶棱镜"] = new[] { "冬国仕女" },
+        ["偏光棱镜"] = new[] { "冬国仕女" },
+        ["破缺棱晶"] = new[] { "元能构装体" },
+        ["混浊棱晶"] = new[] { "元能构装体" },
+        ["辉光棱晶"] = new[] { "元能构装体" },
+        ["毁损棱镜"] = new[] { "元能构装体" },
+        ["棱镜"] = new[] { "冬国仕女", "元能构装体" },
+        ["棱晶"] = new[] { "元能构装体", "冬国仕女" },
         ["聚燃的石块"] = new[] { "熔岩游像" },
         ["熔岩"] = new[] { "熔岩游像" },
+        ["意志破碎的残片"] = new[] { "大灵显化身" },
         ["意志碎片"] = new[] { "大灵显化身" },
         ["大灵"] = new[] { "大灵显化身" },
+        ["折光的胚芽"] = new[] { "深邃拟覆叶" },
         ["折光芽"] = new[] { "深邃拟覆叶" },
+        ["冷裂壳块"] = new[] { "炉壳山鼬" },
         ["冷裂壳"] = new[] { "炉壳山鼬" },
         ["羽状鳍翅"] = new[] { "玄文兽" },
+        ["残毁的横脊"] = new[] { "圣骸兽" },
         ["残翼"] = new[] { "圣骸兽" },
-        ["毁损棱镜"] = new[] { "元能构装体" },
         ["构装体"] = new[] { "元能构装体" },
+        ["隙间之核"] = new[] { "隙境原体" },
         ["异界生命核"] = new[] { "隙境原体" },
         ["隙境"] = new[] { "隙境原体" },
+        ["老旧的役人怀表"] = new[] { "愚人众风役人" },
         ["怀表"] = new[] { "愚人众风役人" },
         ["风役人"] = new[] { "愚人众风役人" },
+        ["脆弱的骨片"] = new[] { "龙蜥" },
         ["骨片"] = new[] { "龙蜥" },
+        ["寻宝鸦印"] = new[] { "盗宝团" },
         ["鸦印"] = new[] { "盗宝团" },
+        ["新兵的徽记"] = new[] { "愚人众先遣队" },
         ["徽记"] = new[] { "愚人众先遣队" },
+        ["猎兵祭刀"] = new[] { "债务处理人" },
         ["祭刀"] = new[] { "债务处理人" },
-        ["雾虚"] = new[] { "愚人众萤术士", "雷萤术士", "冰萤术士" },
+        ["雾虚花粉"] = new[] { "愚人众萤术士", "萤术士", "雷萤术士", "冰萤术士" },
+        ["雾虚"] = new[] { "愚人众萤术士", "萤术士", "雷萤术士", "冰萤术士" },
+        ["褪色红绸"] = new[] { "镀金旅团" },
         ["红绸"] = new[] { "镀金旅团" },
+        ["蕈兽孢子"] = new[] { "蕈兽" },
+        ["失活菌核"] = new[] { "蕈兽" },
+        ["休眠菌核"] = new[] { "蕈兽" },
+        ["茁壮菌核"] = new[] { "蕈兽" },
         ["孢子"] = new[] { "蕈兽" },
         ["孢粉"] = new[] { "蕈兽" },
+        ["异海凝珠"] = new[] { "原海异种" },
         ["异海"] = new[] { "原海异种" },
         ["浮游干核"] = new[] { "飘浮灵" },
+        ["卫从的木哨"] = new[] { "部族龙形武士", "纳塔部族勇士" },
         ["哨子"] = new[] { "部族龙形武士", "纳塔部族勇士" },
+        ["磨损的执凭"] = new[] { "愚人众特辖队" },
         ["执凭"] = new[] { "愚人众特辖队" },
+        ["毁损机轴"] = new[] { "巡陆艇" },
         ["机轴"] = new[] { "巡陆艇" },
+        ["幻造萤屑"] = new[] { "肌生晶石的妖精" },
         ["嵌合种"] = new[] { "异种合成魔兽" },
         ["嵌合胞"] = new[] { "异种合成魔兽" },
         ["嵌合体"] = new[] { "异种合成魔兽" },
@@ -100,6 +147,8 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
     private DateTime _cachedAtUtc = DateTime.MinValue;
     private List<TargetOption> _cachedTargets = new();
 
+    public event Action<string>? CatalogRefreshed;
+
     public void InvalidateCache()
     {
         lock (_cacheLock)
@@ -107,6 +156,11 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
             _cachedAtUtc = DateTime.MinValue;
             _cachedTargets.Clear();
         }
+        try
+        {
+            CatalogRefreshed?.Invoke("catalog_invalidated");
+        }
+        catch { }
     }
 
     public IReadOnlyList<TargetOption> GetUnifiedTargets(string bgiRoot, bool forceRefresh = false)
@@ -146,14 +200,21 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
                     ?? all.FirstOrDefault(x => x.IsCatalogEntry && string.Equals(x.GroupName, q, StringComparison.OrdinalIgnoreCase));
         if (exact != null) return (exact, new List<TargetOption> { exact });
 
-        // 2. 掉落物精确别名反查
+        // 2. 掉落物精确别名反查（按精确名优先 + 最短名/字典序稳定排序，彻底消除文件系统顺序依赖！）
         if (DropAliasMap.TryGetValue(q, out var mappedTargets))
         {
             var mapped = new List<TargetOption>();
             foreach (var tn in mappedTargets)
             {
-                var hit = all.FirstOrDefault(x => string.Equals(x.GroupName, tn, StringComparison.OrdinalIgnoreCase))
-                          ?? all.FirstOrDefault(x => x.GroupName.Contains(tn, StringComparison.OrdinalIgnoreCase));
+                var hit = all.Where(x => string.Equals(x.GroupName, tn, StringComparison.OrdinalIgnoreCase))
+                              .OrderBy(x => x.IsCatalogEntry ? 1 : 0)
+                              .ThenBy(x => x.SourceKey, StringComparer.OrdinalIgnoreCase)
+                              .FirstOrDefault()
+                          ?? all.Where(x => x.GroupName.Contains(tn, StringComparison.OrdinalIgnoreCase))
+                              .OrderBy(x => x.GroupName.Length)
+                              .ThenBy(x => x.GroupName, StringComparer.OrdinalIgnoreCase)
+                              .ThenBy(x => x.SourceKey, StringComparer.OrdinalIgnoreCase)
+                              .FirstOrDefault();
                 if (hit != null && !mapped.Any(m => m.GroupName == hit.GroupName && m.SourceKey == hit.SourceKey)) mapped.Add(hit);
             }
             if (mapped.Count == 1) return (mapped[0], mapped);
@@ -243,14 +304,78 @@ public sealed class TargetCatalogProvider : ITargetCatalogProvider
 
     public List<string> ResolveStageRoutes(string bgiRoot, FarmStage stage, bool preferNahidaRoutes = false)
     {
+        string autoRoot = Path.Combine(bgiRoot, "User", "AutoPathing");
         if (!string.IsNullOrWhiteSpace(stage.SourceKey) && stage.SourceKey.StartsWith("catalog:", StringComparison.OrdinalIgnoreCase))
         {
             string rel = stage.SourceKey["catalog:".Length..];
-            string autoRoot = Path.Combine(bgiRoot, "User", "AutoPathing");
             string dir = Path.Combine(autoRoot, rel);
             return Directory.Exists(dir) ? CollectDeduplicatedRoutes(autoRoot, dir, preferNahidaRoutes) : new List<string>();
         }
-        return ReadEnabledPathingRelativePaths(bgiRoot, stage.GroupName);
+
+        var groupRoutes = ReadEnabledPathingRelativePaths(bgiRoot, stage.GroupName);
+
+        // 实机反馈修复：当无草神账号命中同名旧配置组（如风车菊.json 勾了「有草神效率路线」），
+        // 若本地 AutoPathing 素材库存在该材料的无草神替代路线，自动降级切换至无草神版本，彻底杜绝误提示“需要草神”与 0 收获报错！
+        if (!preferNahidaRoutes && groupRoutes.Count > 0 && RoutesRequireNahida(bgiRoot, groupRoutes))
+        {
+            string? catalogDir = TryFindCatalogDirByName(autoRoot, stage.GroupName);
+            if (!string.IsNullOrWhiteSpace(catalogDir))
+            {
+                var nonNahidaRoutes = CollectDeduplicatedRoutes(autoRoot, catalogDir, preferNahidaRoutes: false);
+                if (nonNahidaRoutes.Count > 0 && !RoutesRequireNahida(bgiRoot, nonNahidaRoutes))
+                {
+                    return nonNahidaRoutes;
+                }
+            }
+        }
+
+        return groupRoutes;
+    }
+
+    private static bool RoutesRequireNahida(string bgiRoot, IReadOnlyList<string> routes)
+    {
+        if (routes.Count == 0) return false;
+        if (NahidaBagSyncAdvisor.RoutesContainNahidaCollect(bgiRoot, routes)) return true;
+        foreach (string r in routes)
+        {
+            var segs = r.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Any(IsNahidaExclusiveFolder)) return true;
+        }
+        return false;
+    }
+
+    private static string? TryFindCatalogDirByName(string autoRoot, string? groupName)
+    {
+        if (string.IsNullOrWhiteSpace(groupName) || !Directory.Exists(autoRoot)) return null;
+        string clean = groupName.Trim();
+        try
+        {
+            foreach (string topDir in Directory.GetDirectories(autoRoot))
+            {
+                string cat = Path.GetFileName(topDir);
+                if (string.Equals(cat, "地方特产", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string regionDir in Directory.GetDirectories(topDir))
+                    {
+                        foreach (string matDir in Directory.GetDirectories(regionDir))
+                        {
+                            if (string.Equals(Path.GetFileName(matDir), clean, StringComparison.OrdinalIgnoreCase))
+                                return matDir;
+                        }
+                    }
+                }
+                else
+                {
+                    foreach (string itemDir in Directory.GetDirectories(topDir))
+                    {
+                        if (string.Equals(Path.GetFileName(itemDir), clean, StringComparison.OrdinalIgnoreCase))
+                            return itemDir;
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
     }
 
     public OperationResult CreateScriptGroupFromTarget(string bgiRoot, TargetOption entry, string? customName = null)

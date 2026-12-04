@@ -626,31 +626,107 @@ public static class WindowOverlayHelper
         return mainVk != 0;
     }
 
-    public static async Task<(bool HadGame, bool AllExited)> CloseGenshinProcessesSafelyAsync(int gracefulWaitMs = 3000)
+    /// <summary>
+    /// 纯逻辑筛选目标会话/PID 归属的游戏进程（E07 修复：绝不对全机无差别关闭，避免跨会话强杀其他桌面的原神）。
+    /// </summary>
+    public static (IReadOnlyList<int> MatchedPids, string? AbortReason) SelectScopedTargetPids(
+        IReadOnlyList<(int Pid, int SessionId)> runningGameProcesses,
+        int? targetSessionId,
+        int? targetProcessId = null)
     {
-        var list = new List<Process>();
-        foreach (string n in new[] { "YuanShen", "GenshinImpact" }) list.AddRange(Process.GetProcessesByName(n));
-        if (list.Count == 0) return (false, true);
+        if (runningGameProcesses == null || runningGameProcesses.Count == 0)
+            return (Array.Empty<int>(), null);
 
+        if (targetProcessId.HasValue && targetProcessId.Value > 0)
+        {
+            var exact = runningGameProcesses.Where(p => p.Pid == targetProcessId.Value).ToList();
+            if (exact.Count == 0) return (Array.Empty<int>(), null);
+            if (targetSessionId.HasValue && exact[0].SessionId != targetSessionId.Value)
+            {
+                return (Array.Empty<int>(), $"目标 PID={targetProcessId.Value} 属于 Session {exact[0].SessionId}，与预期会话 {targetSessionId.Value} 不符，已中止停机。");
+            }
+            return (new[] { exact[0].Pid }, null);
+        }
+
+        if (!targetSessionId.HasValue || targetSessionId.Value < 0)
+        {
+            return (Array.Empty<int>(), "未确认目标游戏所属的 Windows 会话 ID，为防止误杀其他会话的游戏进程已中止换号。");
+        }
+
+        var inSession = runningGameProcesses.Where(p => p.SessionId == targetSessionId.Value).Select(p => p.Pid).Distinct().ToList();
+        if (inSession.Count > 1)
+        {
+            return (Array.Empty<int>(), $"目标会话 Session {targetSessionId.Value} 同时存在 {inSession.Count} 个游戏进程（PID={string.Join(",", inSession)}）且未指定唯一 PID，为防误杀已中止。");
+        }
+        return (inSession, null);
+    }
+
+    public static Task<(bool HadGame, bool AllExited)> CloseGenshinProcessesSafelyAsync(int gracefulWaitMs = 3000) =>
+        CloseScopedGenshinProcessesSafelyAsync(Process.GetCurrentProcess().SessionId, null, gracefulWaitMs)
+            .ContinueWith(t => (t.Result.HadGame, t.Result.AllExited));
+
+    public static async Task<(bool HadGame, bool AllExited, string? AbortReason)> CloseScopedGenshinProcessesSafelyAsync(
+        int? targetSessionId,
+        int? targetProcessId = null,
+        int gracefulWaitMs = 3000)
+    {
+        var allProcs = new List<Process>();
+        foreach (string n in new[] { "YuanShen", "GenshinImpact" }) allProcs.AddRange(Process.GetProcessesByName(n));
+        if (allProcs.Count == 0) return (false, true, null);
+
+        var targets = new List<Process>();
         try
         {
-            foreach (var p in list) try { p.CloseMainWindow(); } catch { }
+            var snapshots = new List<(int Pid, int SessionId)>(allProcs.Count);
+            foreach (var p in allProcs)
+            {
+                try { snapshots.Add((p.Id, p.SessionId)); } catch { }
+            }
+
+            var (matchedPids, abortReason) = SelectScopedTargetPids(snapshots, targetSessionId, targetProcessId);
+            if (!string.IsNullOrWhiteSpace(abortReason))
+            {
+                return (true, false, abortReason);
+            }
+            if (matchedPids.Count == 0)
+            {
+                return (false, true, null);
+            }
+
+            var pidSet = new HashSet<int>(matchedPids);
+            foreach (var p in allProcs)
+            {
+                try
+                {
+                    if (pidSet.Contains(p.Id)) targets.Add(p);
+                }
+                catch { }
+            }
+
+            if (targets.Count == 0) return (false, true, null);
+
+            foreach (var p in targets) try { p.CloseMainWindow(); } catch { }
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < gracefulWaitMs)
             {
-                if (list.All(p => { try { return p.HasExited; } catch { return true; } })) return (true, true);
+                if (targets.All(p => { try { return p.HasExited; } catch { return true; } })) return (true, true, null);
                 await Task.Delay(200).ConfigureAwait(false);
             }
-            foreach (var p in list) try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+
+            // 仅终止已校验归属的目标 PID 进程，绝不波及其他会话或全机进程
+            foreach (var p in targets) try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
             sw.Restart();
             while (sw.ElapsedMilliseconds < 4000)
             {
-                if (list.All(p => { try { return p.HasExited; } catch { return true; } })) return (true, true);
+                if (targets.All(p => { try { return p.HasExited; } catch { return true; } })) return (true, true, null);
                 await Task.Delay(200).ConfigureAwait(false);
             }
-            return (true, false);
+            return (true, false, $"目标会话 (Session={targetSessionId}) 内的游戏进程未能在超时内退出");
         }
-        finally { foreach (var p in list) p.Dispose(); }
+        finally
+        {
+            foreach (var p in allProcs) p.Dispose();
+        }
     }
 
     public static OperationResult ExecutePowerAction(PostCompletionPowerAction action)
@@ -672,7 +748,7 @@ public static class WindowOverlayHelper
         catch (Exception ex) { return OperationResult.Fail($"执行电源动作失败：{ex.Message}", "POWER_ERR"); }
     }
 
-    public static (byte[]? JpegBytes, string Caption) CaptureTargetJpeg(OverlayTargetInfo target)
+    public static (byte[]? JpegBytes, string Caption) CaptureTargetJpeg(OverlayTargetInfo target, bool maskUidRegion = true)
     {
         try
         {
@@ -698,6 +774,21 @@ public static class WindowOverlayHelper
 
             using (bmp)
             {
+                // E04/E09：默认遮挡右下角游戏 UID 水印区域，防止外发截图泄露账号标识
+                if (maskUidRegion && bmp.Width >= 320 && bmp.Height >= 200)
+                {
+                    using var mg = Graphics.FromImage(bmp);
+                    int maskW = Math.Max(140, (int)(bmp.Width * 0.17));
+                    int maskH = Math.Max(24, (int)(bmp.Height * 0.045));
+                    var rect = new Rectangle(bmp.Width - maskW, bmp.Height - maskH, maskW, maskH);
+                    using var brush = new SolidBrush(Color.FromArgb(235, 16, 18, 24));
+                    mg.FillRectangle(brush, rect);
+                    using var font = new Font("Segoe UI", Math.Max(9f, maskH * 0.42f), FontStyle.Bold, GraphicsUnit.Pixel);
+                    using var textBrush = new SolidBrush(Color.FromArgb(180, 148, 163, 184));
+                    var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+                    mg.DrawString("UID HIDDEN", font, textBrush, rect, sf);
+                }
+
                 using var ms = new MemoryStream();
                 var encoder = ImageCodecInfo.GetImageDecoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
                 if (encoder != null)

@@ -149,6 +149,8 @@ public sealed record SessionSnapshot
     public int SuccessCount { get; init; }
     public int IncompleteCount { get; init; }
     public bool LastRunWasIncomplete { get; init; }
+    /// <summary>本次运行是否由人工取消/F10 停止（实机 Bug #4 修复：严禁将人工停止误报为“任务已完成｜已进入待命”！）</summary>
+    public bool LastRunWasCancelled { get; init; }
     public string LastIncompleteReason { get; init; } = string.Empty;
 
     // 排班调度上下文
@@ -163,42 +165,70 @@ public sealed record SessionSnapshot
     public string SchedulerSuspendedSummary { get; init; } = string.Empty;
     public IReadOnlyList<string> SchedulerSuspendedStack { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> SchedulerQueuedGroups { get; init; } = Array.Empty<string>();
+    /// <summary>与 SchedulerQueuedGroups 一一对应的稳定阶段 StageId（用于精确删除防索引错位！）</summary>
+    public IReadOnlyList<string> SchedulerQueuedStageIds { get; init; } = Array.Empty<string>();
+    public string EngineRunId { get; init; } = string.Empty;
+    public string QueueGeneration { get; init; } = string.Empty;
+    public string ActiveStageId { get; init; } = string.Empty;
+    public IReadOnlyList<CommandAckRecord> RecentCommandAcks { get; init; } = Array.Empty<CommandAckRecord>();
+    public IReadOnlyList<GoalResultRecord> RecentGoalResults { get; init; } = Array.Empty<GoalResultRecord>();
+    public bool IsRuntimeMirrorStale { get; init; }
     /// <summary>尚未被 JS 调度引擎在路线交界点消费的待生效热命令（0 毫秒消除 QQ 指令发出去却看不见的黑盒感！）</summary>
     public IReadOnlyList<PendingEngineCommand> PendingEngineCommands { get; init; } = Array.Empty<PendingEngineCommand>();
     public IReadOnlyList<string> ActiveTriggers { get; init; } = Array.Empty<string>();
 
     /// <summary>
-    /// 实时融合后的完整后续任务预览（已生效排队 + 刚下发待引擎生效的 ENQUEUE/REPLACE_ALL/CLEAR_QUEUE 预测，零延迟！）
+    /// A07 修复：实时融合后的完整后续任务预览（模拟 ENQUEUE / REPLACE_ALL / CLEAR_QUEUE / REMOVE_QUEUE_AT(按 StageId 或索引) / 多阶段 INTERRUPT）。
     /// </summary>
     public IReadOnlyList<string> EffectiveUpcomingGroups
     {
         get
         {
-            var merged = new List<string>(SchedulerQueuedGroups);
+            var items = new List<(string Label, string StageId)>();
+            for (int i = 0; i < SchedulerQueuedGroups.Count; i++)
+            {
+                string sid = i < SchedulerQueuedStageIds.Count ? SchedulerQueuedStageIds[i] : string.Empty;
+                items.Add((SchedulerQueuedGroups[i], sid));
+            }
             foreach (var cmd in PendingEngineCommands)
             {
                 string t = (cmd.Type ?? string.Empty).ToUpperInvariant();
                 if (t == "CLEAR_QUEUE")
                 {
-                    merged.Clear();
+                    items.Clear();
+                }
+                else if (t == "REMOVE_QUEUE_AT")
+                {
+                    if (!string.IsNullOrWhiteSpace(cmd.TargetStageId))
+                    {
+                        int hit = items.FindIndex(x => string.Equals(x.StageId, cmd.TargetStageId, StringComparison.OrdinalIgnoreCase));
+                        if (hit >= 0) items.RemoveAt(hit);
+                    }
+                    else if (cmd.TargetQueueIndex >= 0 && cmd.TargetQueueIndex < items.Count)
+                    {
+                        items.RemoveAt(cmd.TargetQueueIndex);
+                    }
                 }
                 else if (t == "ENQUEUE")
                 {
                     foreach (string s in cmd.StageNames)
-                        merged.Add($"{s} (待生效)");
+                        items.Add(($"{s} (待生效)", string.Empty));
                 }
                 else if (t == "REPLACE_ALL")
                 {
-                    merged.Clear();
+                    items.Clear();
                     foreach (string s in cmd.StageNames)
-                        merged.Add($"{s} (待切换)");
+                        items.Add(($"{s} (待切换)", string.Empty));
                 }
                 else if (t == "INTERRUPT" && cmd.StageNames.Count > 0)
                 {
-                    merged.Insert(0, $"⚡{cmd.StageNames[0]} (待插队)");
+                    for (int idx = cmd.StageNames.Count - 1; idx >= 0; idx--)
+                    {
+                        items.Insert(0, ($"⚡{cmd.StageNames[idx]} (待插队)", string.Empty));
+                    }
                 }
             }
-            return merged;
+            return items.Select(x => x.Label).ToList();
         }
     }
 

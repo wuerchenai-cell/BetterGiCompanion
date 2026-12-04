@@ -15,6 +15,7 @@ hud_settings.json
 hud_account_vault.json
 hud_account_ledger.json
 hud_farm_cooldowns.json
+hud_operation_ledger.json
 hud_schedule_plan.json
 hud_schedule_plan*.json
 *.bak
